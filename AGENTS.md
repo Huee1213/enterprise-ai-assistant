@@ -80,7 +80,7 @@ enterprise-ai-assistant/
 │   └── settings.yml.example       # SearXNG 示例配置（运行时需复制为 settings.yml，已 gitignore）
 ├── docker-compose.yml
 ├── .env.example
-├── LICENSE                        # The Unlicense
+├── LICENSE                        # MIT License
 └── README.md
 ```
 
@@ -182,4 +182,4 @@ uvicorn app.main:app --reload --port 8000
 
 - Git 提交使用 Conventional Commits + 简体中文描述，例如：`feat(embedding): ...`、`fix(vector): ...`、`docs: ...`、`build: ...`、`chore: ...`。
 - 修改核心功能、API 端点、环境变量或默认账号/行为时，同步更新 `README.md`。
-- 本项目使用 **The Unlicense** 许可证（见 `LICENSE`），代码与文档发布至公有领域，无使用限制。
+- 本项目使用 **MIT License** 许可证（见 `LICENSE`），允许自由使用、修改与分发，需保留版权声明与许可声明。
