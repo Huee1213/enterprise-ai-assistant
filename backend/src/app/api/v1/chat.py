@@ -1,0 +1,689 @@
+"""Chat streaming (SSE), HITL resume, conversation CRUD, title generation, and suggestions routes."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime
+from typing import Any
+
+import structlog
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
+from langchain_core.messages import HumanMessage, SystemMessage
+from sqlalchemy import delete, desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.agent import graph as agent_graph
+from app.agent.llm_factory import build_chat_model
+from app.api.deps import get_current_user
+from app.core.config import settings
+from app.core.database import AsyncSessionLocal, get_db
+from app.core.exceptions import NotFoundError
+from app.models.chat import Conversation, Message
+from app.models.knowledge import Document, KnowledgeBase
+from app.schemas import (
+    BulkDeleteConvsRequest,
+    BulkDeleteMsgsRequest,
+    ChatRequest,
+    ResumeChatRequest,
+    SaveTitleRequest,
+    TitleRequest,
+)
+from app.services import audit_service, config_service, memory_service, retrieval_service
+from app.workers.tasks import post_chat_memory_task, run_post_chat_memory
+
+logger = structlog.get_logger(__name__)
+router = APIRouter(prefix="/chat", tags=["Chat"])
+
+
+def _sse(event: str, data: Any) -> str:
+    return f"data: {json.dumps({'event': event, 'data': data}, ensure_ascii=False)}\n\n"
+
+
+async def _ensure_conversation(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    conversation_id: str | None,
+    mode: str,
+    kb_ids: list[str],
+) -> Conversation:
+    conv_id = (conversation_id or "").strip() or str(uuid.uuid4())
+    conv = (
+        await db.execute(
+            select(Conversation).where(Conversation.id == conv_id, Conversation.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    if conv:
+        conv.mode = mode
+        conv.kb_ids = kb_ids
+        conv.updated_at = datetime.now(UTC)
+        await db.commit()
+        return conv
+    conv = Conversation(
+        id=conv_id,
+        user_id=user_id,
+        title="新对话",
+        mode=mode,
+        kb_ids=kb_ids,
+    )
+    db.add(conv)
+    await db.commit()
+    await db.refresh(conv)
+    return conv
+
+
+async def _enqueue_memory_task(user_id: str, conv_id: str, user_msg: str, reply: str) -> None:
+    if settings.testing or settings.taskiq_inmemory:
+        return
+    try:
+        await post_chat_memory_task.kiq(user_id, conv_id, user_msg, reply)
+    except Exception:
+        asyncio.create_task(run_post_chat_memory(user_id, conv_id, user_msg, reply))
+
+
+@router.post("/stream")
+async def chat_stream(
+    body: ChatRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    user_id = current_user["user_id"]
+    username = current_user["username"]
+    mode = "rag" if body.mode == "rag" else "agent"
+    cfg = await config_service.get_effective_config(db)
+    allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
+        db, current_user, body.kb_ids or None, admin_bypass=False
+    )
+
+    conv = await _ensure_conversation(
+        db,
+        user_id=user_id,
+        conversation_id=body.conversation_id,
+        mode=mode,
+        kb_ids=allowed_kb_ids,
+    )
+    memory_context = await memory_service.build_memory_context(db, user_id, conv.id)
+    recent_history = await memory_service.get_recent_history(db, conv.id, user_id, limit=8)
+
+    # Persist user message immediately so history stays consistent
+    user_msg = Message(
+        conversation_id=conv.id,
+        user_id=user_id,
+        role="user",
+        content=body.message,
+    )
+    db.add(user_msg)
+    await db.commit()
+    await db.refresh(user_msg)
+    user_msg_id = user_msg.id
+
+    async def _gen() -> AsyncGenerator[str, None]:
+        run_id = str(uuid.uuid4())
+        yield _sse(
+            "meta",
+            {
+                "conversation_id": conv.id,
+                "run_id": run_id,
+                "model": cfg.get("llm_model", ""),
+                "mode": mode,
+                "kb_ids": allowed_kb_ids,
+            },
+        )
+        summary: dict[str, Any] = {
+            "answer": "",
+            "reasoning": "",
+            "sources": [],
+            "steps": [],
+            "interrupted": False,
+            "usage": {},
+        }
+        error_msg = ""
+        try:
+            async with AsyncSessionLocal() as stream_db:
+                source_gen = (
+                    agent_graph.stream_rag_turn(
+                        stream_db,
+                        query=body.message,
+                        cfg=cfg,
+                        allowed_kb_ids=allowed_kb_ids,
+                        memory_context=memory_context,
+                        recent_history=recent_history,
+                    )
+                    if mode == "rag"
+                    else agent_graph.stream_agent_turn(
+                        stream_db,
+                        query=body.message,
+                        conversation_id=conv.id,
+                        cfg=cfg,
+                        allowed_kb_ids=allowed_kb_ids,
+                        memory_context=memory_context,
+                        recent_history=recent_history,
+                    )
+                )
+                async for ev, data in source_gen:
+                    if ev == "_summary":
+                        summary = data
+                    else:
+                        yield _sse(ev, data)
+        except (GeneratorExit, asyncio.CancelledError):
+            return
+        except Exception as exc:
+            error_msg = str(exc)[:300]
+            logger.exception("chat_stream_error", error=error_msg)
+            yield _sse("error", {"message": f"处理请求出错: {error_msg}"})
+
+        usage = summary.get("usage") or {}
+        if usage:
+            yield _sse("usage", usage)
+
+        assistant_msg_id: int | None = None
+        async with AsyncSessionLocal() as save_db:
+            if not summary.get("interrupted") and (summary.get("answer") or error_msg):
+                amsg = Message(
+                    conversation_id=conv.id,
+                    user_id=user_id,
+                    role="assistant",
+                    content=summary.get("answer") or f"[处理出错] {error_msg}",
+                    reasoning=summary.get("reasoning") or "",
+                    sources=summary.get("sources") or [],
+                    steps=summary.get("steps") or [],
+                    usage=usage,
+                )
+                save_db.add(amsg)
+                await save_db.commit()
+                await save_db.refresh(amsg)
+                assistant_msg_id = amsg.id
+
+            await audit_service.record_llm_usage(
+                save_db,
+                user_id=user_id,
+                username=username,
+                conversation_id=conv.id,
+                mode=mode,
+                provider=str(cfg.get("llm_provider") or ""),
+                model=str(cfg.get("llm_model") or ""),
+                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                completion_tokens=int(usage.get("completion_tokens") or 0),
+                total_tokens=int(usage.get("total_tokens") or 0),
+                ttft_ms=int(usage.get("ttft_ms") or 0),
+                latency_ms=int(usage.get("latency_ms") or 0),
+                tool_calls_count=int(usage.get("tool_calls_count") or 0),
+                status="error" if error_msg else ("interrupted" if summary.get("interrupted") else "ok"),
+                error_message=error_msg,
+            )
+
+        yield _sse(
+            "saved_msg_ids",
+            {"user_msg_id": user_msg_id, "assistant_msg_id": assistant_msg_id},
+        )
+        if not summary.get("interrupted") and summary.get("answer"):
+            await _enqueue_memory_task(user_id, conv.id, body.message, summary["answer"])
+        yield _sse("done", conv.id)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/conversations/{conv_id}/resume")
+async def resume_chat_stream(
+    conv_id: str,
+    body: ResumeChatRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    user_id = current_user["user_id"]
+    username = current_user["username"]
+    conv = (
+        await db.execute(
+            select(Conversation).where(Conversation.id == conv_id, Conversation.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    if not conv:
+        raise NotFoundError("对话不存在")
+
+    cfg = await config_service.get_effective_config(db)
+    allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
+        db, current_user, conv.kb_ids or None, admin_bypass=False
+    )
+
+    async def _gen() -> AsyncGenerator[str, None]:
+        summary: dict[str, Any] = {
+            "answer": "",
+            "reasoning": "",
+            "sources": [],
+            "steps": [],
+            "interrupted": False,
+            "usage": {},
+        }
+        error_msg = ""
+        try:
+            async with AsyncSessionLocal() as stream_db:
+                async for ev, data in agent_graph.resume_agent_turn(
+                    stream_db,
+                    conversation_id=conv_id,
+                    approved=body.approved,
+                    reason=body.reason,
+                    cfg=cfg,
+                    allowed_kb_ids=allowed_kb_ids,
+                ):
+                    if ev == "_summary":
+                        summary = data
+                    else:
+                        yield _sse(ev, data)
+        except Exception as exc:
+            error_msg = str(exc)[:300]
+            yield _sse("error", {"message": error_msg})
+
+        usage = summary.get("usage") or {}
+        if usage:
+            yield _sse("usage", usage)
+
+        assistant_msg_id: int | None = None
+        async with AsyncSessionLocal() as save_db:
+            if not summary.get("interrupted") and (summary.get("answer") or error_msg):
+                amsg = Message(
+                    conversation_id=conv_id,
+                    user_id=user_id,
+                    role="assistant",
+                    content=summary.get("answer") or f"[恢复执行出错] {error_msg}",
+                    reasoning=summary.get("reasoning") or "",
+                    sources=summary.get("sources") or [],
+                    steps=summary.get("steps") or [],
+                    usage=usage,
+                )
+                save_db.add(amsg)
+                await save_db.commit()
+                await save_db.refresh(amsg)
+                assistant_msg_id = amsg.id
+            await audit_service.record_llm_usage(
+                save_db,
+                user_id=user_id,
+                username=username,
+                conversation_id=conv_id,
+                mode="agent_resume",
+                provider=str(cfg.get("llm_provider") or ""),
+                model=str(cfg.get("llm_model") or ""),
+                prompt_tokens=int(usage.get("prompt_tokens") or 0),
+                completion_tokens=int(usage.get("completion_tokens") or 0),
+                total_tokens=int(usage.get("total_tokens") or 0),
+                ttft_ms=int(usage.get("ttft_ms") or 0),
+                latency_ms=int(usage.get("latency_ms") or 0),
+                tool_calls_count=int(usage.get("tool_calls_count") or 0),
+                status="error" if error_msg else "ok",
+                error_message=error_msg,
+            )
+        yield _sse("saved_msg_ids", {"user_msg_id": None, "assistant_msg_id": assistant_msg_id})
+        yield _sse("done", conv_id)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/simple")
+async def chat_simple(
+    body: ChatRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    user_id = current_user["user_id"]
+    mode = "rag" if body.mode == "rag" else "agent"
+    cfg = await config_service.get_effective_config(db)
+    allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
+        db, current_user, body.kb_ids or None, admin_bypass=False
+    )
+    conv = await _ensure_conversation(
+        db,
+        user_id=user_id,
+        conversation_id=body.conversation_id,
+        mode=mode,
+        kb_ids=allowed_kb_ids,
+    )
+    memory_context = await memory_service.build_memory_context(db, user_id, conv.id)
+    recent_history = await memory_service.get_recent_history(db, conv.id, user_id, limit=8)
+
+    db.add(Message(conversation_id=conv.id, user_id=user_id, role="user", content=body.message))
+    await db.commit()
+
+    res = await agent_graph.run_simple_chat(
+        db,
+        query=body.message,
+        conversation_id=conv.id,
+        cfg=cfg,
+        mode=mode,
+        allowed_kb_ids=allowed_kb_ids,
+        memory_context=memory_context,
+        recent_history=recent_history,
+    )
+    db.add(
+        Message(
+            conversation_id=conv.id,
+            user_id=user_id,
+            role="assistant",
+            content=res["answer"],
+            sources=res["sources"],
+            steps=res["steps"],
+            usage=res["usage"],
+        )
+    )
+    await db.commit()
+    return res
+
+
+@router.post("/title")
+async def generate_title(
+    body: TitleRequest,
+    _user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    cfg = await config_service.get_effective_config(db)
+    fallback = body.message.strip().splitlines()[0][:24] or "新对话"
+    if not cfg.get("llm_api_key") and cfg.get("llm_provider") != "ollama":
+        return {"title": fallback}
+    try:
+        llm = build_chat_model(cfg, streaming=False)
+        resp = await llm.ainvoke(
+            [
+                SystemMessage(content="请为下面的对话生成一个简短的中文标题（不超过16个字，不要引号或标点）。"),
+                HumanMessage(content=body.message[:1000]),
+            ]
+        )
+        title = str(resp.content).strip().strip("\"'《》")[:40]
+        return {"title": title or fallback}
+    except Exception:
+        return {"title": fallback}
+
+
+@router.get("/suggestions")
+async def get_suggestions(
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    allowed = await retrieval_service.get_allowed_kb_ids(db, current_user, admin_bypass=False)
+    if not allowed:
+        return {"suggestions": []}
+    rows = (
+        await db.execute(
+            select(Document.id, Document.filename, KnowledgeBase.name)
+            .join(KnowledgeBase, KnowledgeBase.id == Document.kb_id)
+            .where(Document.kb_id.in_(allowed), Document.status == "ready")
+            .order_by(Document.created_at.desc())
+            .limit(4)
+        )
+    ).all()
+    suggestions = [
+        {
+            "id": str(doc_id),
+            "title": filename,
+            "question": f"请总结《{filename}》的核心要点和关键规则。",
+            "source": kb_name,
+        }
+        for doc_id, filename, kb_name in rows
+    ]
+    return {"suggestions": suggestions}
+
+
+@router.get("/conversations")
+async def list_conversations(
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = (
+        await db.execute(
+            select(Conversation)
+            .where(Conversation.user_id == current_user["user_id"])
+            .order_by(desc(Conversation.updated_at))
+        )
+    ).scalars().all()
+    return {
+        "conversations": [
+            {
+                "conversation_id": c.id,
+                "title": c.title,
+                "mode": c.mode,
+                "kb_ids": c.kb_ids if isinstance(c.kb_ids, list) else [],
+                "latest": c.updated_at.isoformat() if c.updated_at else "",
+            }
+            for c in rows
+        ]
+    }
+
+
+@router.get("/conversations/{conv_id}")
+async def get_conversation_messages(
+    conv_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conv = (
+        await db.execute(
+            select(Conversation).where(
+                Conversation.id == conv_id, Conversation.user_id == current_user["user_id"]
+            )
+        )
+    ).scalar_one_or_none()
+    if not conv:
+        return {"messages": []}
+    rows = (
+        await db.execute(
+            select(Message)
+            .where(Message.conversation_id == conv_id, Message.user_id == current_user["user_id"])
+            .order_by(Message.id.asc())
+        )
+    ).scalars().all()
+    return {
+        "conversation_id": conv.id,
+        "title": conv.title,
+        "mode": conv.mode,
+        "kb_ids": conv.kb_ids if isinstance(conv.kb_ids, list) else [],
+        "messages": [
+            {
+                "id": m.id,
+                "role": m.role,
+                "content": m.content,
+                "reasoning": m.reasoning,
+                "sources": m.sources if isinstance(m.sources, list) else [],
+                "steps": m.steps if isinstance(m.steps, list) else [],
+                "usage": m.usage if isinstance(m.usage, dict) else {},
+                "timestamp": m.created_at.isoformat() if m.created_at else "",
+            }
+            for m in rows
+        ],
+    }
+
+
+@router.put("/conversations/{conv_id}/title")
+async def save_title(
+    conv_id: str,
+    body: SaveTitleRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conv = (
+        await db.execute(
+            select(Conversation).where(
+                Conversation.id == conv_id, Conversation.user_id == current_user["user_id"]
+            )
+        )
+    ).scalar_one_or_none()
+    if not conv:
+        raise NotFoundError("对话不存在")
+    conv.title = body.title.strip()[:200]
+    await db.commit()
+    return {"title": conv.title}
+
+
+@router.post("/conversations/{conv_id}/regenerate-title")
+async def regenerate_title(
+    conv_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    conv = (
+        await db.execute(
+            select(Conversation).where(
+                Conversation.id == conv_id, Conversation.user_id == current_user["user_id"]
+            )
+        )
+    ).scalar_one_or_none()
+    if not conv:
+        raise NotFoundError("对话不存在")
+    msgs = (
+        await db.execute(
+            select(Message)
+            .where(Message.conversation_id == conv_id, Message.user_id == current_user["user_id"])
+            .order_by(Message.id.asc())
+            .limit(4)
+        )
+    ).scalars().all()
+    if not msgs:
+        return {"title": conv.title}
+    snippet = "\n".join(f"{m.role}: {m.content[:200]}" for m in msgs)
+    res = await generate_title(TitleRequest(message=snippet), current_user, db)
+    conv.title = res["title"]
+    await db.commit()
+    return {"title": conv.title}
+
+
+@router.delete("/conversations/{conv_id}")
+async def delete_conversation(
+    conv_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(
+        delete(Conversation).where(
+            Conversation.id == conv_id, Conversation.user_id == current_user["user_id"]
+        )
+    )
+    await db.commit()
+    return {"status": "deleted"}
+
+
+@router.post("/conversations/bulk-delete")
+async def bulk_delete_conversations(
+    body: BulkDeleteConvsRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if body.conversation_ids:
+        await db.execute(
+            delete(Conversation).where(
+                Conversation.user_id == current_user["user_id"],
+                Conversation.id.in_(body.conversation_ids),
+            )
+        )
+        await db.commit()
+    return {"status": "deleted"}
+
+
+@router.get("/conversations/{conv_id}/search")
+async def search_conversation_messages(
+    conv_id: str,
+    q: str = Query(""),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if not q.strip():
+        return {"matches": []}
+    rows = (
+        await db.execute(
+            select(Message)
+            .where(
+                Message.conversation_id == conv_id,
+                Message.user_id == current_user["user_id"],
+                Message.content.ilike(f"%{q.strip()}%"),
+            )
+            .order_by(Message.id.asc())
+        )
+    ).scalars().all()
+    return {
+        "matches": [
+            {
+                "id": m.id,
+                "role": m.role,
+                "timestamp": m.created_at.isoformat() if m.created_at else "",
+                "snippet": m.content[:140],
+            }
+            for m in rows
+        ]
+    }
+
+
+@router.delete("/conversations/{conv_id}/messages")
+async def clear_messages(
+    conv_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(
+        delete(Message).where(
+            Message.conversation_id == conv_id, Message.user_id == current_user["user_id"]
+        )
+    )
+    await db.commit()
+    return {"status": "cleared"}
+
+
+@router.delete("/conversations/{conv_id}/messages/{msg_id}")
+async def delete_message(
+    conv_id: str,
+    msg_id: int,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(
+        delete(Message).where(
+            Message.conversation_id == conv_id,
+            Message.user_id == current_user["user_id"],
+            Message.id == msg_id,
+        )
+    )
+    await db.commit()
+    return {"status": "deleted"}
+
+
+@router.delete("/conversations/{conv_id}/messages/from/{msg_id}")
+async def delete_messages_from(
+    conv_id: str,
+    msg_id: int,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(
+        delete(Message).where(
+            Message.conversation_id == conv_id,
+            Message.user_id == current_user["user_id"],
+            Message.id >= msg_id,
+        )
+    )
+    await db.commit()
+    return {"status": "deleted"}
+
+
+@router.post("/conversations/{conv_id}/messages/bulk-delete")
+async def bulk_delete_messages(
+    conv_id: str,
+    body: BulkDeleteMsgsRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    if body.message_ids:
+        await db.execute(
+            delete(Message).where(
+                Message.conversation_id == conv_id,
+                Message.user_id == current_user["user_id"],
+                Message.id.in_(body.message_ids),
+            )
+        )
+        await db.commit()
+    return {"status": "deleted"}

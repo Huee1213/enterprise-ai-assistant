@@ -1,0 +1,85 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "enterprise-ai-assistant"
+version = "2.0.0"
+description = "Modern Enterprise AI Knowledge Assistant & Agent Platform (FastAPI + LangGraph 1.x + PostgreSQL 17 pgvector + Taskiq + MCP)"
+requires-python = ">=3.12"
+dependencies = [
+    # Web & Core
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "sse-starlette>=2.2.0",
+    "python-multipart>=0.0.20",
+    "httpx>=0.28.0",
+    "aiofiles>=24.1.0",
+    "structlog>=25.1.0",
+    # Database & Vector / Full-Text Search
+    "sqlalchemy[asyncio]>=2.0.36",
+    "psycopg[binary,pool]>=3.2.0",
+    "alembic>=1.14.0",
+    "pgvector>=0.3.6",
+    "jieba>=0.42.1",
+    # Queue & Cache
+    "redis[hiredis]>=5.2.0",
+    "taskiq>=0.11.0",
+    "taskiq-redis>=1.0.0",
+    "taskiq-fastapi>=0.3.0",
+    # Security
+    "pwdlib[argon2]>=0.2.1",
+    "pyjwt>=2.10.0",
+    "cryptography>=44.0.0",
+    # AI / LangChain 1.x / LangGraph 1.x / MCP
+    "langchain>=1.0.0",
+    "langchain-core>=1.0.0",
+    "langchain-openai>=1.0.0",
+    "langchain-anthropic>=1.0.0",
+    "langchain-ollama>=0.3.0",
+    "langchain-text-splitters>=1.0.0",
+    "langgraph>=1.0.0",
+    "langgraph-checkpoint-postgres>=2.0.0",
+    "langchain-mcp-adapters>=0.2.0",
+    "fastembed>=0.6.0",
+    "tiktoken>=0.8.0",
+    "tqdm>=4.66.0",
+    # Document Parsing
+    "pymupdf>=1.25.0",
+    "pymupdf4llm>=0.0.20",
+    "python-docx>=1.1.0",
+    "openpyxl>=3.1.0",
+    # Observability
+    "opentelemetry-api>=1.29.0",
+    "opentelemetry-sdk>=1.29.0",
+    "opentelemetry-instrumentation-fastapi>=0.50b0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "aiosqlite>=0.20.0",
+    "ruff>=0.8.0",
+    "asgi-lifespan>=2.1.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/app"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501", "B008", "SIM105", "UP042"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["src", "."]

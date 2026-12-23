@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: pgvector/pgvector:pg16
+    image: pgvector/pgvector:pg17
     container_name: enterprise-postgres
     environment:
       POSTGRES_USER: app
@@ -21,6 +21,11 @@ services:
     image: docker.io/valkey/valkey:8-alpine
     container_name: enterprise-redis
     command: valkey-server --save 30 1 --loglevel warning
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
     networks:
       - ai-net
@@ -54,29 +59,6 @@ services:
     depends_on:
       - redis
 
-  milvus:
-    image: milvusdb/milvus:v2.5.0
-    container_name: enterprise-milvus
-    command: ["milvus", "run", "standalone"]
-    ports:
-      - "19530:19530"
-      - "9091:9091"
-    environment:
-      ETCD_USE_EMBED: "true"
-      ETCD_DATA_DIR: "/var/lib/milvus/etcd"
-      COMMON_STORAGETYPE: "local"
-    volumes:
-      - milvus_data:/var/lib/milvus
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-      start_period: 60s
-    restart: unless-stopped
-    networks:
-      - ai-net
-
   backend:
     build:
       context: ./backend
@@ -84,35 +66,72 @@ services:
     container_name: enterprise-backend
     ports:
       - "8000:8000"
-    environment:
-      - TZ=${TZ:-Asia/Shanghai}
-      - HOME=/root
-      - JWT_SECRET_KEY=${JWT_SECRET_KEY:?error}
-      - LLM_API_KEY=${LLM_API_KEY:-sk-your-key-here}
-      - LLM_API_BASE=${LLM_API_BASE:-https://api.openai.com/v1}
-      - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
-      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-text-embedding-3-small}
-      - EMBEDDING_API_KEY=${EMBEDDING_API_KEY:-}
-      - EMBEDDING_API_BASE=${EMBEDDING_API_BASE:-}
-      - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.1}
-      - LLM_MAX_TOKENS=${LLM_MAX_TOKENS:-4096}
-      - MILVUS_URI=http://milvus:19530
-      - UPLOAD_DIR=/app/data/documents
-      - SEARXNG_URL=http://searxng:8080
-      - DB_URL=postgresql+asyncpg://app:app123@postgres:5432/enterprise_ai
-      - REDIS_URL=redis://redis:6379/0
-      - HF_ENDPOINT=${HF_ENDPOINT:-https://hf-mirror.com}
-      - HF_HUB_DISABLE_XET=${HF_HUB_DISABLE_XET:-1}
+    environment: &backend-env
+      TZ: ${TZ:-Asia/Shanghai}
+      HOME: /root
+      ENVIRONMENT: ${ENVIRONMENT:-production}
+      DATABASE_URL: ${DATABASE_URL:-postgresql+psycopg://app:app123@postgres:5432/enterprise_ai}
+      REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?JWT_SECRET_KEY is required}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      UPLOAD_DIR: /app/data/documents
+      AVATAR_DIR: /app/data/avatars
+      SEARXNG_URL: http://searxng:8080
+      LLM_PROVIDER: ${LLM_PROVIDER:-openai}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_API_BASE: ${LLM_API_BASE:-https://api.openai.com/v1}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0.1}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-4096}
+      EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-openai}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+      EMBEDDING_API_BASE: ${EMBEDDING_API_BASE:-}
+      RERANK_PROVIDER: ${RERANK_PROVIDER:-none}
+      RERANK_MODEL: ${RERANK_MODEL:-}
+      RERANK_API_KEY: ${RERANK_API_KEY:-}
+      RERANK_API_BASE: ${RERANK_API_BASE:-}
+      CHUNK_SIZE: ${CHUNK_SIZE:-1000}
+      CHUNK_OVERLAP: ${CHUNK_OVERLAP:-200}
+      TOP_K: ${TOP_K:-5}
+      SCORE_THRESHOLD: ${SCORE_THRESHOLD:-0.0}
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+      HF_HUB_DISABLE_XET: ${HF_HUB_DISABLE_XET:-1}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      LANGSMITH_TRACING: ${LANGSMITH_TRACING:-false}
     volumes:
       - app_data:/app/data
+      - fastembed_cache:/root/.cache/fastembed
     depends_on:
-      milvus:
-        condition: service_healthy
       postgres:
+        condition: service_healthy
+      redis:
         condition: service_healthy
       searxng:
         condition: service_started
+    restart: unless-stopped
+    networks:
+      - ai-net
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: enterprise-worker
+    command: ["uv", "run", "--no-sync", "taskiq", "worker", "app.workers.broker:broker", "--workers", "2"]
+    environment:
+      <<: *backend-env
+      RUN_MIGRATIONS: "false"
+    volumes:
+      - app_data:/app/data
+      - fastembed_cache:/root/.cache/fastembed
+    depends_on:
+      postgres:
+        condition: service_healthy
       redis:
+        condition: service_healthy
+      backend:
         condition: service_started
     restart: unless-stopped
     networks:
@@ -132,10 +151,10 @@ services:
       - ai-net
 
 volumes:
-  milvus_data:
-  app_data:
-  redis_data:
   postgres_data:
+  redis_data:
+  app_data:
+  fastembed_cache:
 
 networks:
   ai-net:
