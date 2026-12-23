@@ -1,35 +1,74 @@
 <script setup lang="ts">
-withDefaults(defineProps<{
+import { Loader2 } from '@lucide/vue'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog'
+import { buttonVariants } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
+
+interface Props {
+  open?: boolean
   title?: string
   message?: string
   confirmText?: string
   cancelText?: string
   destructive?: boolean
-}>(), {
+  loading?: boolean
+}
+
+const props = withDefaults(defineProps<Props>(), {
+  open: true,
   title: '确认',
   message: '确定执行此操作？',
   confirmText: '确定',
   cancelText: '取消',
   destructive: false,
+  loading: false,
 })
 
 const emit = defineEmits<{
   confirm: []
   cancel: []
 }>()
+
+function onOpenChange(val: boolean) {
+  if (!val && !props.loading) {
+    emit('cancel')
+  }
+}
 </script>
 
 <template>
-  <Teleport to="body">
-    <div class="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 backdrop-blur-sm p-4" @click="emit('cancel')">
-      <div class="bg-card border border-border rounded-xl p-5 max-w-sm w-full shadow-xl animate-scale-in" @click.stop>
-        <h3 class="text-sm font-semibold mb-2" :class="destructive ? 'text-destructive' : ''">{{ title }}</h3>
-        <p class="text-sm text-muted-foreground mb-4">{{ message }}</p>
-        <div class="flex gap-2 justify-end">
-          <button @click="emit('cancel')" class="rounded-lg px-3 py-1.5 text-xs border border-border hover:bg-muted transition-colors">{{ cancelText }}</button>
-          <button @click="emit('confirm')" class="rounded-lg px-3 py-1.5 text-xs transition-colors" :class="destructive ? 'bg-destructive text-destructive-foreground hover:bg-destructive/90' : 'bg-primary text-primary-foreground hover:bg-primary/90'">{{ confirmText }}</button>
-        </div>
-      </div>
-    </div>
-  </Teleport>
+  <AlertDialog :open="props.open" @update:open="onOpenChange">
+    <AlertDialogContent>
+      <AlertDialogHeader>
+        <AlertDialogTitle :class="props.destructive ? 'text-destructive' : ''">
+          {{ props.title }}
+        </AlertDialogTitle>
+        <AlertDialogDescription class="whitespace-pre-line">
+          {{ props.message }}
+        </AlertDialogDescription>
+      </AlertDialogHeader>
+      <AlertDialogFooter>
+        <AlertDialogCancel :disabled="props.loading" @click="emit('cancel')">
+          {{ props.cancelText }}
+        </AlertDialogCancel>
+        <AlertDialogAction
+          :disabled="props.loading"
+          :class="cn(props.destructive && buttonVariants({ variant: 'destructive' }))"
+          @click="emit('confirm')"
+        >
+          <Loader2 v-if="props.loading" class="size-3.5 animate-spin" />
+          {{ props.confirmText }}
+        </AlertDialogAction>
+      </AlertDialogFooter>
+    </AlertDialogContent>
+  </AlertDialog>
 </template>

@@ -1,0 +1,89 @@
+import { dispatchAuthExpired, dispatchStaleSession } from './client'
+
+export interface SSEStreamOptions<T> {
+  signal?: AbortSignal
+  onEvent: (data: T) => void
+}
+
+/**
+ * Consume a POST-based SSE stream emitting `data: <JSON>\n\n` frames.
+ * Handles Bearer token injection, 401 stale-session / auth-expired events,
+ * chunked UTF-8 decoding, and trailing buffered frames.
+ */
+export async function consumeSSEStream<T = unknown>(
+  url: string,
+  body: unknown,
+  options: SSEStreamOptions<T>,
+): Promise<void> {
+  const token = localStorage.getItem('token')
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (token) {
+    headers.Authorization = `Bearer ${token}`
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+    signal: options.signal,
+  })
+
+  if (!response.ok) {
+    let detail = ''
+    try {
+      const json = await response.json()
+      detail = typeof json?.detail === 'string' ? json.detail : ''
+    } catch {
+      // fall back to text
+    }
+    if (!detail) {
+      detail = (await response.text().catch(() => '')) || `HTTP ${response.status}`
+    }
+    if (response.status === 401) {
+      if (detail.includes('已在其他地方登录') && token) {
+        dispatchStaleSession()
+      } else if (token) {
+        localStorage.removeItem('token')
+        dispatchAuthExpired()
+      }
+    }
+    throw new Error(detail.slice(0, 300))
+  }
+
+  const reader = response.body?.getReader()
+  if (!reader) {
+    throw new Error('响应流为空')
+  }
+
+  const decoder = new TextDecoder()
+  let buffer = ''
+
+  const processLine = (rawLine: string) => {
+    const line = rawLine.trim()
+    if (!line.startsWith('data:')) return
+    const payload = line.slice(5).trim()
+    if (!payload) return
+    try {
+      const parsed = JSON.parse(payload) as T
+      options.onEvent(parsed)
+    } catch {
+      // skip malformed JSON frames
+    }
+  }
+
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+
+    buffer += decoder.decode(value, { stream: true })
+    const lines = buffer.split('\n')
+    buffer = lines.pop() ?? ''
+    for (const line of lines) {
+      processLine(line)
+    }
+  }
+
+  if (buffer.trim()) {
+    processLine(buffer)
+  }
+}

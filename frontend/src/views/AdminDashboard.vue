@@ -1,207 +1,379 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref } from 'vue'
+import { Activity, Clock, FileText, Info, Lock, RefreshCw, Users } from '@lucide/vue'
 import { useAuthStore } from '@/stores/auth'
-import { useHealthStore } from '@/stores/health'
-import apiClient from '@/api/client'
+import { useHealthQuery } from '@/queries/health'
+import { useDocumentsQuery } from '@/queries/documents'
+import { useUsersQuery } from '@/queries/users'
+import { formatUptime } from '@/utils/format'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Skeleton } from '@/components/ui/skeleton'
 
 const auth = useAuthStore()
-const health = useHealthStore()
+const canViewDocs = computed(() => auth.hasPermission('documents.view'))
+const canViewUsers = computed(() => auth.hasPermission('users.view'))
 
-const stats = ref({ total_docs: 0, total_chunks: 0, total_users: 0, employees: 0, employees_online: 0, admins: 0, admins_online: 0 })
-const loading = ref(true)
-const editInterval = ref(false)
-const newInterval = ref(health.refreshSeconds)
-let refreshTimer: ReturnType<typeof setInterval> | null = null
+const health = useHealthQuery()
+const docsQuery = useDocumentsQuery(canViewDocs)
+const usersQuery = useUsersQuery(canViewUsers)
 
-async function fetchUserStats() {
-  if (!auth.hasPermission('users.view')) return
-  try {
-    const { data } = await apiClient.get('/auth/users')
-    const users: any[] = data
-    stats.value.total_users = users.length
-    stats.value.employees = users.filter((u: any) => u.role === 'employee').length
-    stats.value.employees_online = users.filter((u: any) => u.role === 'employee' && u.is_online).length
-    stats.value.admins = users.filter((u: any) => u.role === 'admin' || u.role === 'super_admin').length
-    stats.value.admins_online = users.filter((u: any) => (u.role === 'admin' || u.role === 'super_admin') && u.is_online).length
-  } catch {}
-}
+const totalDocs = computed(() => docsQuery.data.value?.length ?? 0)
+const totalChunks = computed(() =>
+  (docsQuery.data.value ?? []).reduce((sum, d) => sum + (d.chunk_count || 0), 0),
+)
 
-function fmtUptime(seconds: number): string {
-  if (!seconds) return '—'
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  const s = Math.floor(seconds % 60)
-  if (h > 0) return `${h}h ${m}m`
-  if (m > 0) return `${m}m ${s}s`
-  return `${s}s`
+const userStats = computed(() => {
+  const list = usersQuery.data.value ?? []
+  return {
+    total: list.length,
+    employees: list.filter((u) => u.role === 'employee').length,
+    employeesOnline: list.filter((u) => u.role === 'employee' && u.is_online).length,
+    admins: list.filter((u) => u.role === 'admin' || u.role === 'super_admin').length,
+    adminsOnline: list.filter(
+      (u) => (u.role === 'admin' || u.role === 'super_admin') && u.is_online,
+    ).length,
+  }
+})
+
+const loading = computed(
+  () =>
+    (canViewDocs.value && docsQuery.isPending.value) ||
+    (canViewUsers.value && usersQuery.isPending.value) ||
+    (health.isPending.value && !health.data.value),
+)
+
+const intervalPopoverOpen = ref(false)
+const draftInterval = ref(String(health.refreshSeconds.value))
+const intervalPresets = [10, 30, 60, 120]
+
+function openIntervalPopover(open: boolean) {
+  intervalPopoverOpen.value = open
+  if (open) {
+    draftInterval.value = String(health.refreshSeconds.value)
+  }
 }
 
 function applyInterval() {
-  const v = Math.max(5, Math.min(300, Math.floor(newInterval.value)))
-  newInterval.value = v
-  health.setRefreshSeconds(v)
-  editInterval.value = false
+  const parsed = Number.parseInt(draftInterval.value, 10)
+  const valid = Number.isFinite(parsed) ? Math.max(5, Math.min(300, parsed)) : 30
+  health.setRefreshSeconds(valid)
+  draftInterval.value = String(valid)
+  intervalPopoverOpen.value = false
 }
 
-onMounted(async () => {
-  if (!health.loaded) {
-    await health.fetch()
-  }
-  try {
-    const promises: Promise<any>[] = []
-    if (auth.hasPermission('documents.view')) promises.push(apiClient.get('/documents/list'))
-    if (auth.hasPermission('users.view')) promises.push(apiClient.get('/auth/users'))
-    const results = await Promise.allSettled(promises)
-    let idx = 0
-    if (auth.hasPermission('documents.view')) {
-      const r = results[idx++]
-      if (r.status === 'fulfilled') {
-        const docs = r.value.data
-        stats.value.total_docs = docs.length
-        stats.value.total_chunks = docs.reduce((s: number, d: any) => s + (d.chunk_count || 0), 0)
-      }
-    }
-    if (auth.hasPermission('users.view')) {
-      const r = results[idx++]
-      if (r.status === 'fulfilled') {
-        const users: any[] = r.value.data
-        stats.value.total_users = users.length
-        stats.value.employees = users.filter((u: any) => u.role === 'employee').length
-        stats.value.employees_online = users.filter((u: any) => u.role === 'employee' && u.is_online).length
-        stats.value.admins = users.filter((u: any) => u.role === 'admin' || u.role === 'super_admin').length
-        stats.value.admins_online = users.filter((u: any) => (u.role === 'admin' || u.role === 'super_admin') && u.is_online).length
-      }
-    }
-  } catch {}
-  loading.value = false
-  if (auth.hasPermission('users.view')) {
-    refreshTimer = setInterval(fetchUserStats, 30000)
-  }
-})
+function selectPreset(seconds: number) {
+  health.setRefreshSeconds(seconds)
+  draftInterval.value = String(seconds)
+  intervalPopoverOpen.value = false
+}
 
-onUnmounted(() => {
-  if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null }
-})
+function statusMeta(status: string): { label: string; dot: string; text: string } {
+  if (status === 'connected') {
+    return {
+      label: '已连接',
+      dot: 'bg-green-500',
+      text: 'text-green-600 dark:text-green-400',
+    }
+  }
+  if (status === 'configured') {
+    return {
+      label: '已配置',
+      dot: 'bg-green-500',
+      text: 'text-green-600 dark:text-green-400',
+    }
+  }
+  if (status === 'not configured') {
+    return {
+      label: '未配置',
+      dot: 'bg-amber-500',
+      text: 'text-amber-600 dark:text-amber-400',
+    }
+  }
+  return { label: '断开', dot: 'bg-red-500', text: 'text-destructive' }
+}
+
+const isHealthy = computed(() => health.data.value?.status === 'healthy')
 </script>
 
 <template>
-  <div class="h-full overflow-y-auto p-4 md:p-6 space-y-4 md:space-y-6">
+  <div class="mx-auto max-w-6xl px-4 py-5 md:px-8 md:py-6 space-y-6">
     <div>
-      <h1 class="text-xl font-bold">总览</h1>
-      <p class="text-sm text-muted-foreground mt-0.5">系统运行状态与统计数据</p>
+      <h1 class="text-xl font-bold tracking-tight">总览</h1>
+      <p class="mt-0.5 text-sm text-muted-foreground">系统运行状态与核心数据统计</p>
     </div>
 
-    <div v-if="loading" class="space-y-4 animate-pulse">
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div v-for="i in 3" :key="i" class="rounded-xl border border-border bg-card p-5"><div class="flex items-center gap-3"><div class="w-9 h-9 rounded-lg bg-muted" /><div class="space-y-2"><div class="h-3 bg-muted rounded w-16" /><div class="h-7 bg-muted rounded w-12" /></div></div><div class="mt-3 h-3 bg-muted/50 rounded w-24" /></div>
-      </div>
-      <div class="rounded-xl border border-border bg-card p-5"><div class="space-y-3"><div class="h-4 bg-muted rounded w-32" /><div v-for="i in 4" :key="i" class="h-10 bg-muted/50 rounded-lg flex items-center px-3"><div class="h-3 bg-muted rounded w-20" /></div></div></div>
-    </div>
-
-    <template v-else>
-      <!-- Stats cards -->
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div class="rounded-xl border border-border bg-card p-5 animate-scale-in" style="animation-delay: 0s">
-          <div class="flex items-center gap-3 mb-3">
-            <div class="w-9 h-9 rounded-lg bg-primary/10 flex items-center justify-center">
-              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-primary"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
-            </div>
-            <div>
-              <p class="text-xs text-muted-foreground">文档总数</p>
-              <p class="text-2xl font-bold">{{ stats.total_docs }}</p>
-            </div>
-          </div>
-          <p class="text-[10px] text-muted-foreground">{{ stats.total_chunks }} 个文本块</p>
-        </div>
-
-        <div class="rounded-xl border border-border bg-card p-5 animate-scale-in" style="animation-delay: 0.05s">
-          <div class="flex items-center gap-3 mb-3">
-            <div class="w-9 h-9 rounded-lg bg-accent flex items-center justify-center">
-              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-accent-foreground"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-            </div>
-            <div>
-              <p class="text-xs text-muted-foreground">用户总数</p>
-              <p class="text-2xl font-bold">{{ stats.total_users }}</p>
-            </div>
-          </div>
-          <div class="space-y-1 text-[10px] text-muted-foreground">
-            <div class="flex items-center justify-between"><span>👤 员工</span><span><span class="text-green-600 dark:text-green-400 font-medium">{{ stats.employees_online }}</span><span class="text-muted-foreground/50">/{{ stats.employees }} 在线</span></span></div>
-            <div class="flex items-center justify-between"><span>🔑 管理员</span><span><span class="text-green-600 dark:text-green-400 font-medium">{{ stats.admins_online }}</span><span class="text-muted-foreground/50">/{{ stats.admins }} 在线</span></span></div>
-          </div>
-        </div>
-
-        <div class="rounded-xl border border-border bg-card p-5 animate-scale-in" style="animation-delay: 0.1s">
-          <div class="flex items-center gap-3 mb-3">
-            <div class="w-9 h-9 rounded-lg bg-muted flex items-center justify-center">
-              <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-muted-foreground"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-            </div>
-            <div>
-              <p class="text-xs text-muted-foreground">运行状态</p>
-              <p class="text-2xl font-bold" :class="health.data?.status === 'healthy' ? 'text-green-600 dark:text-green-400' : 'text-amber-600 dark:text-amber-400'">{{ health.data?.status === 'healthy' ? '正常' : '异常' }}</p>
-            </div>
-          </div>
-          <p class="text-[10px] text-muted-foreground">运行时长 {{ fmtUptime(health.data?.uptime_seconds) }}</p>
-        </div>
-      </div>
-
-      <!-- System Status Detail -->
-      <div class="rounded-xl border border-border bg-card animate-fade-in-up" style="animation-delay: 0.15s">
-        <div class="px-5 py-4 border-b border-border flex items-center justify-between">
-          <h2 class="text-sm font-semibold flex items-center gap-2">
-            <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-muted-foreground"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-            系统状态
-          </h2>
-          <div class="flex items-center gap-2">
-            <!-- Refresh interval control -->
-            <div v-if="editInterval" class="flex items-center gap-1">
-              <input v-model.number="newInterval" type="number" min="5" max="300" class="w-14 h-7 rounded border border-input bg-background px-2 text-xs text-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" />
-              <span class="text-[10px] text-muted-foreground">秒</span>
-              <button @click="applyInterval" class="text-[10px] px-1.5 py-0.5 rounded bg-primary text-primary-foreground hover:bg-primary/90">确定</button>
-              <button @click="editInterval = false" class="text-[10px] px-1.5 py-0.5 rounded hover:bg-muted">取消</button>
-            </div>
-            <button v-else @click="editInterval = true; newInterval = health.refreshSeconds" class="text-[10px] text-muted-foreground hover:text-foreground flex items-center gap-0.5">
-              <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-              {{ health.refreshSeconds }}s
-            </button>
-            <!-- Manual refresh -->
-            <button @click="health.fetch()" title="手动刷新" class="rounded p-1 text-muted-foreground hover:text-foreground hover:bg-muted transition-colors" :disabled="health.isFetching">
-              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" :class="health.isFetching ? 'animate-spin' : ''"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-            </button>
-          </div>
-        </div>
-
-        <div v-if="health.data" class="p-4 md:p-5">
-          <div class="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-1">
-            <div v-for="svc in (health.data.services || [])" :key="svc.name" class="flex items-center justify-between py-2.5 border-b border-border/40">
-              <div class="flex items-center gap-2.5">
-                <span class="w-2 h-2 rounded-full" :class="svc.status.startsWith('connected') || svc.status.startsWith('configured') ? 'bg-green-500' : 'bg-red-500'" />
-                <span class="text-sm font-medium">{{ svc.name }}</span>
+    <Transition name="panel-fade" mode="out-in">
+      <div v-if="loading" key="loading" class="space-y-4">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <Card v-for="i in 3" :key="i" class="gap-0 py-0 shadow-xs">
+            <CardContent class="p-5 space-y-3">
+              <div class="flex items-center gap-3">
+                <Skeleton class="size-9 rounded-lg" />
+                <div class="space-y-2">
+                  <Skeleton class="h-3 w-16" />
+                  <Skeleton class="h-7 w-14" />
+                </div>
               </div>
-              <div class="text-right">
-                <span class="text-sm" :class="svc.status.startsWith('connected') || svc.status.startsWith('configured') ? 'text-green-600 dark:text-green-400' : 'text-red-500'">{{ svc.status === 'connected' ? '已连接' : svc.status === 'configured' ? '已配置' : '断开' }}</span>
-                <p v-if="svc.info" class="text-[10px] text-muted-foreground/60 mt-0.5">{{ svc.info }}</p>
+              <Skeleton class="h-3 w-28" />
+            </CardContent>
+          </Card>
+        </div>
+        <Card class="gap-0 overflow-hidden py-0 shadow-xs">
+          <CardContent class="p-5 space-y-3">
+            <Skeleton class="h-4 w-32" />
+            <Skeleton v-for="i in 4" :key="i" class="h-9 w-full" />
+          </CardContent>
+        </Card>
+      </div>
+
+      <div v-else key="content" class="space-y-5 md:space-y-6">
+        <!-- KPI cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <Card
+            class="gap-0 py-0 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
+          >
+            <CardContent class="p-5">
+              <div class="mb-3 flex items-center gap-3">
+                <div
+                  class="flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary"
+                >
+                  <FileText class="size-4" />
+                </div>
+                <div>
+                  <p class="text-xs text-muted-foreground">文档总数</p>
+                  <p v-if="canViewDocs" class="text-2xl font-bold tabular-nums">
+                    {{ totalDocs.toLocaleString() }}
+                  </p>
+                  <p v-else class="flex items-center gap-1 text-xs text-muted-foreground mt-1">
+                    <Lock class="size-3" /> 无查看权限
+                  </p>
+                </div>
+              </div>
+              <p class="text-xs text-muted-foreground">
+                <template v-if="canViewDocs">
+                  共
+                  <span class="font-medium tabular-nums text-foreground">
+                    {{ totalChunks.toLocaleString() }}
+                  </span>
+                  个文本块
+                </template>
+                <template v-else>需要 documents.view 权限</template>
+              </p>
+            </CardContent>
+          </Card>
+
+          <Card
+            class="gap-0 py-0 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
+          >
+            <CardContent class="p-5">
+              <div class="mb-3 flex items-center gap-3">
+                <div
+                  class="flex size-9 items-center justify-center rounded-lg bg-accent text-accent-foreground"
+                >
+                  <Users class="size-4" />
+                </div>
+                <div>
+                  <p class="text-xs text-muted-foreground">用户总数</p>
+                  <p v-if="canViewUsers" class="text-2xl font-bold tabular-nums">
+                    {{ userStats.total.toLocaleString() }}
+                  </p>
+                  <p v-else class="flex items-center gap-1 text-xs text-muted-foreground mt-1">
+                    <Lock class="size-3" /> 无查看权限
+                  </p>
+                </div>
+              </div>
+              <div v-if="canViewUsers" class="space-y-1 text-xs text-muted-foreground">
+                <div class="flex items-center justify-between">
+                  <span>员工</span>
+                  <span class="tabular-nums">
+                    <span class="font-medium text-green-600 dark:text-green-400">
+                      {{ userStats.employeesOnline }}
+                    </span>
+                    / {{ userStats.employees }} 在线
+                  </span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span>管理员</span>
+                  <span class="tabular-nums">
+                    <span class="font-medium text-green-600 dark:text-green-400">
+                      {{ userStats.adminsOnline }}
+                    </span>
+                    / {{ userStats.admins }} 在线
+                  </span>
+                </div>
+              </div>
+              <p v-else class="text-xs text-muted-foreground">需要 users.view 权限</p>
+            </CardContent>
+          </Card>
+
+          <Card
+            class="gap-0 py-0 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
+          >
+            <CardContent class="p-5">
+              <div class="mb-3 flex items-center gap-3">
+                <div
+                  class="flex size-9 items-center justify-center rounded-lg bg-muted text-muted-foreground"
+                >
+                  <Activity class="size-4" />
+                </div>
+                <div>
+                  <p class="text-xs text-muted-foreground">运行状态</p>
+                  <p
+                    class="text-2xl font-bold"
+                    :class="
+                      health.data.value
+                        ? isHealthy
+                          ? 'text-green-600 dark:text-green-400'
+                          : 'text-amber-600 dark:text-amber-400'
+                        : 'text-muted-foreground'
+                    "
+                  >
+                    {{ health.data.value ? (isHealthy ? '正常' : '降级') : '未知' }}
+                  </p>
+                </div>
+              </div>
+              <p class="text-xs text-muted-foreground">
+                运行时长 {{ formatUptime(health.data.value?.uptime_seconds) }}
+              </p>
+            </CardContent>
+          </Card>
+        </div>
+
+        <!-- System Status Detail -->
+        <Card class="gap-0 overflow-hidden py-0 shadow-xs">
+          <CardHeader
+            class="flex flex-row items-center justify-between border-b border-border/60 bg-muted/30 px-5 py-3.5 space-y-0 [.border-b]:pb-3.5"
+          >
+            <CardTitle class="flex items-center gap-2 text-sm font-semibold">
+              <Info class="size-4 text-muted-foreground" />
+              系统状态
+            </CardTitle>
+
+            <div
+              class="inline-flex h-8 items-center divide-x divide-border/70 rounded-lg border border-border/80 bg-card shadow-2xs"
+            >
+              <Popover :open="intervalPopoverOpen" @update:open="openIntervalPopover">
+                <PopoverTrigger as-child>
+                  <button
+                    type="button"
+                    class="inline-flex h-full cursor-pointer items-center gap-1.5 rounded-l-lg px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    title="设置自动刷新间隔"
+                    aria-label="设置自动刷新间隔"
+                  >
+                    <span
+                      class="size-1.5 shrink-0 rounded-full"
+                      :class="
+                        health.isLoading.value ? 'bg-primary animate-pulse' : 'bg-emerald-500'
+                      "
+                    />
+                    <Clock class="size-3.5" />
+                    <span class="tabular-nums">{{ health.refreshSeconds.value }}s</span>
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent align="end" class="w-60 space-y-3 p-3">
+                  <div class="space-y-1.5">
+                    <p class="text-xs font-medium text-foreground">自动刷新间隔</p>
+                    <div class="grid grid-cols-4 gap-1.5">
+                      <button
+                        v-for="sec in intervalPresets"
+                        :key="sec"
+                        type="button"
+                        class="h-7 cursor-pointer rounded-md border text-xs font-medium tabular-nums transition-colors"
+                        :class="
+                          health.refreshSeconds.value === sec
+                            ? 'border-primary/40 bg-primary/10 text-primary'
+                            : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground'
+                        "
+                        @click="selectPreset(sec)"
+                      >
+                        {{ sec }}s
+                      </button>
+                    </div>
+                  </div>
+                  <form
+                    class="flex items-center gap-2 border-t border-border/60 pt-2.5"
+                    @submit.prevent="applyInterval"
+                  >
+                    <Input
+                      v-model="draftInterval"
+                      type="number"
+                      min="5"
+                      max="300"
+                      placeholder="5-300"
+                      class="h-8 text-center text-xs tabular-nums"
+                      @keydown.escape="intervalPopoverOpen = false"
+                    />
+                    <Button type="submit" size="xs" class="h-8 px-3">应用</Button>
+                  </form>
+                </PopoverContent>
+              </Popover>
+
+              <button
+                type="button"
+                class="inline-flex h-full cursor-pointer items-center gap-1.5 rounded-r-lg px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50"
+                title="立即刷新系统状态"
+                aria-label="手动刷新系统状态"
+                :disabled="health.isLoading.value"
+                @click="health.refetch()"
+              >
+                <RefreshCw
+                  class="size-3.5"
+                  :class="health.isLoading.value ? 'animate-spin text-primary' : ''"
+                />
+                <span>刷新</span>
+              </button>
+            </div>
+          </CardHeader>
+
+          <CardContent class="p-4 md:p-5">
+            <div v-if="health.data.value" class="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-1">
+              <div
+                v-for="svc in health.data.value.services || []"
+                :key="svc.name"
+                class="flex items-center justify-between border-b border-border/40 py-2.5"
+              >
+                <div class="flex items-center gap-2.5">
+                  <span class="size-2 rounded-full" :class="statusMeta(svc.status).dot" />
+                  <span class="text-sm font-medium">{{ svc.name }}</span>
+                </div>
+                <div class="text-right">
+                  <Badge variant="outline" class="text-xs" :class="statusMeta(svc.status).text">
+                    {{ statusMeta(svc.status).label }}
+                  </Badge>
+                  <p v-if="svc.info" class="mt-0.5 text-[10px] text-muted-foreground/70">
+                    {{ svc.info }}
+                  </p>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between border-b border-border/40 py-2.5">
+                <span class="text-sm text-muted-foreground">服务器时间</span>
+                <span class="font-mono text-xs">
+                  {{ health.data.value.server_time?.split(' UTC')[0] || '—' }}
+                </span>
+              </div>
+              <div class="flex items-center justify-between border-b border-border/40 py-2.5">
+                <span class="text-sm text-muted-foreground">运行时长</span>
+                <span class="text-sm">{{ formatUptime(health.data.value.uptime_seconds) }}</span>
+              </div>
+              <div class="flex items-center justify-between border-b border-border/40 py-2.5">
+                <span class="text-sm text-muted-foreground">系统版本</span>
+                <span class="font-mono text-sm">v{{ health.data.value.version }}</span>
+              </div>
+              <div class="flex items-center justify-between border-b border-border/40 py-2.5">
+                <span class="text-sm text-muted-foreground">当前管理员</span>
+                <span class="text-sm">{{ auth.user?.display_name || auth.user?.username }}</span>
               </div>
             </div>
-            <div class="flex items-center justify-between py-2.5 border-b border-border/40">
-              <span class="text-sm text-muted-foreground">服务器时间</span>
-              <span class="text-sm font-mono text-xs">{{ health.data.server_time?.split(' UTC')[0] || '—' }}</span>
-            </div>
-            <div class="flex items-center justify-between py-2.5 border-b border-border/40">
-              <span class="text-sm text-muted-foreground">运行时长</span>
-              <span class="text-sm">{{ fmtUptime(health.data.uptime_seconds) }}</span>
-            </div>
-            <div class="flex items-center justify-between py-2.5 border-b border-border/40">
-              <span class="text-sm text-muted-foreground">系统版本</span>
-              <span class="text-sm font-mono">v{{ health.data.version }}</span>
-            </div>
-            <div class="flex items-center justify-between py-2.5 border-b border-border/40">
-              <span class="text-sm text-muted-foreground">管理员</span>
-              <span class="text-sm">{{ auth.user?.display_name || auth.user?.username }}</span>
-            </div>
-          </div>
-        </div>
-        <div v-else class="p-5 text-sm text-muted-foreground">无法获取系统状态</div>
+
+            <p v-else class="py-6 text-center text-sm text-muted-foreground">无法获取系统状态</p>
+          </CardContent>
+        </Card>
       </div>
-    </template>
+    </Transition>
   </div>
 </template>

@@ -1,207 +1,472 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { computed, onMounted, onUnmounted, ref, useTemplateRef } from 'vue'
+import { useRoute } from 'vue-router'
+import {
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  LayoutGrid,
+  Lock,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Moon,
+  Settings,
+  Sun,
+  Users,
+} from '@lucide/vue'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
-import { useHealthStore } from '@/stores/health'
+import { useHealthQuery } from '@/queries/health'
 import ProfileEditor from '@/components/common/ProfileEditor.vue'
+import ThemeToggle from '@/components/layout/ThemeToggle.vue'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { Button } from '@/components/ui/button'
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 const auth = useAuthStore()
 const theme = useThemeStore()
-const health = useHealthStore()
+const route = useRoute()
+
 const mobileSidebarOpen = ref(false)
 const sidebarCollapsed = ref(false)
-const profileEditorRef = ref<InstanceType<typeof ProfileEditor> | null>(null)
+const profileEditorRef = useTemplateRef<InstanceType<typeof ProfileEditor>>('profileEditorRef')
 
-function openProfileEditor() {
-  profileEditorRef.value?.open()
-}
+const canSeeHealth = computed(
+  () =>
+    auth.isSuperAdmin ||
+    auth.hasPermission('dashboard.view') ||
+    auth.hasGroupPermission('documents') ||
+    auth.hasGroupPermission('users'),
+)
 
-function dotColor(status: string): string {
+const health = useHealthQuery({ poll: true })
+
+const navGroups = computed(() => {
+  const groups: {
+    label: string
+    items: { to: string; title: string; icon: typeof LayoutGrid }[]
+  }[] = []
+
+  if (canSeeHealth.value) {
+    groups.push({
+      label: '系统管理',
+      items: [{ to: '/admin', title: '总览', icon: LayoutGrid }],
+    })
+  }
+  if (auth.hasGroupPermission('documents')) {
+    groups.push({
+      label: '知识库',
+      items: [{ to: '/admin/documents', title: '文档管理', icon: FileText }],
+    })
+  }
+  if (auth.hasGroupPermission('users')) {
+    groups.push({
+      label: '用户',
+      items: [{ to: '/admin/users', title: '用户管理', icon: Users }],
+    })
+  }
+  if (auth.hasPermission('agent.config')) {
+    groups.push({
+      label: '系统',
+      items: [{ to: '/admin/agent', title: '智能体配置', icon: Settings }],
+    })
+  }
+  return groups
+})
+
+const currentTitle = computed(() => {
+  if (route.path === '/admin/documents') return '文档管理'
+  if (route.path === '/admin/users') return '用户管理'
+  if (route.path === '/admin/agent') return '智能体配置'
+  return '管理后台总览'
+})
+
+const displayName = computed(() => auth.user?.display_name || auth.user?.username || '')
+const roleLabel = computed(() => (auth.isSuperAdmin ? '系统管理员' : '管理员'))
+
+function serviceDotColor(status: string): string {
   if (status.startsWith('connected') || status.startsWith('configured')) return 'bg-green-500'
+  if (status === 'not configured') return 'bg-amber-500'
   return 'bg-red-500'
 }
 
+function isServiceOk(status: string): boolean {
+  return status.startsWith('connected') || status.startsWith('configured')
+}
+
+function openMobileProfile() {
+  mobileSidebarOpen.value = false
+  profileEditorRef.value?.open()
+}
+
 onMounted(() => {
-  if (auth.isSuperAdmin || auth.hasPermission('dashboard.view') || auth.hasGroupPermission('documents') || auth.hasGroupPermission('users')) {
-    health.startAutoRefresh()
+  if (canSeeHealth.value) {
+    health.startPolling()
   }
 })
-onUnmounted(() => health.stopAutoRefresh())
+
+onUnmounted(() => {
+  health.stopPolling()
+})
 </script>
 
 <template>
-  <div class="flex h-screen bg-background">
-    <!-- Mobile sidebar backdrop -->
-    <div v-if="mobileSidebarOpen" class="fixed inset-0 z-30 bg-black/40 backdrop-blur-sm md:hidden" @click="mobileSidebarOpen = false" />
-
-    <!-- Sidebar: fixed on mobile (slide drawer), static/collapsible on desktop -->
-    <aside
-      class="fixed md:static inset-y-0 left-0 z-40 bg-sidebar border-r border-border flex flex-col shrink-0 transition-all duration-250 ease-out md:translate-x-0"
-      :class="[
-        mobileSidebarOpen ? 'translate-x-0' : '-translate-x-full',
-        sidebarCollapsed ? 'w-14' : 'w-56'
-      ]"
+  <div class="flex h-screen flex-col md:flex-row bg-background">
+    <!-- Mobile sticky header (never overlaps page h1) -->
+    <header
+      class="sticky top-0 z-20 flex h-12 shrink-0 items-center justify-between border-b border-border bg-card px-3 md:hidden"
     >
-      <div class="p-4 border-b border-border" :class="sidebarCollapsed ? 'p-2 flex flex-col items-center' : ''">
-          <div class="flex items-center gap-2.5 mb-1" :class="sidebarCollapsed ? 'mb-0 justify-center' : ''">
-            <div @click="openProfileEditor" class="w-7 h-7 rounded-full bg-primary/10 flex items-center justify-center shrink-0 overflow-hidden cursor-pointer hover:ring-2 hover:ring-primary/30 transition-all" title="编辑个人资料">
-              <img v-if="auth.user?.avatar_url" :src="auth.user.avatar_url" class="w-full h-full object-cover" @error="$event.target.style.display='none'" />
-              <span v-else class="text-xs font-bold text-primary">{{ (auth.user?.display_name || auth.user?.username || '?')[0] }}</span>
+      <div class="flex items-center gap-2 min-w-0">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label="打开管理菜单"
+          @click="mobileSidebarOpen = true"
+        >
+          <Menu class="size-4" />
+        </Button>
+        <span class="truncate text-sm font-semibold">{{ currentTitle }}</span>
+      </div>
+      <div class="flex items-center gap-1">
+        <ThemeToggle />
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          class="text-muted-foreground hover:text-destructive"
+          aria-label="退出登录"
+          @click="auth.logout()"
+        >
+          <LogOut class="size-4" />
+        </Button>
+      </div>
+    </header>
+
+    <!-- Mobile Sidebar Sheet -->
+    <Sheet v-model:open="mobileSidebarOpen">
+      <SheetContent side="left" class="flex w-60 flex-col bg-sidebar p-0 text-sidebar-foreground">
+        <SheetTitle class="sr-only">管理后台导航</SheetTitle>
+        <div class="border-b border-sidebar-border p-4">
+          <button
+            type="button"
+            class="flex w-full cursor-pointer items-center gap-2.5 text-left"
+            @click="openMobileProfile"
+          >
+            <Avatar class="size-8">
+              <AvatarImage v-if="auth.user?.avatar_url" :src="auth.user.avatar_url" />
+              <AvatarFallback class="bg-primary/10 text-xs font-bold text-primary">
+                {{ (auth.user?.display_name || auth.user?.username || '?')[0] }}
+              </AvatarFallback>
+            </Avatar>
+            <div class="min-w-0 flex-1">
+              <p class="text-sm font-semibold">管理后台</p>
+              <p class="truncate text-xs text-muted-foreground">
+                {{ displayName }}
+                <span v-if="displayName !== roleLabel" class="opacity-70"> · {{ roleLabel }}</span>
+              </p>
             </div>
-          <div v-show="!sidebarCollapsed" class="flex-1 min-w-0">
-            <span class="font-semibold text-sm">管理后台</span>
-            <p class="text-xs text-foreground/80 leading-none mt-0.5 truncate cursor-default font-medium" title="个人资料">{{ auth.user?.display_name || auth.user?.username }}<span class="text-[9px] text-muted-foreground/50 ml-1.5">{{ auth.isSuperAdmin ? '· 系统管理员' : '· 管理员' }}</span></p>
-          </div>
-          <button @click="mobileSidebarOpen = false" class="md:hidden rounded-md p-1 text-muted-foreground hover:text-foreground transition-colors">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
           </button>
         </div>
+
+        <nav class="flex-1 overflow-y-auto p-2 space-y-1">
+          <div v-for="group in navGroups" :key="group.label">
+            <p
+              class="px-3 pt-3 pb-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/60"
+            >
+              {{ group.label }}
+            </p>
+            <router-link
+              v-for="item in group.items"
+              :key="item.to"
+              :to="item.to"
+              class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors duration-150"
+              :class="
+                route.path === item.to
+                  ? 'bg-primary/10 font-medium text-primary'
+                  : 'text-sidebar-foreground/80 hover:bg-sidebar-muted hover:text-sidebar-foreground'
+              "
+              @click="mobileSidebarOpen = false"
+            >
+              <component :is="item.icon" class="size-4 shrink-0" />
+              <span>{{ item.title }}</span>
+            </router-link>
+          </div>
+        </nav>
+
+        <div class="border-t border-sidebar-border p-3 flex items-center justify-between">
+          <Button as-child variant="ghost" size="sm">
+            <router-link to="/" @click="mobileSidebarOpen = false">
+              <MessageSquare class="size-4" />
+              返回对话
+            </router-link>
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            class="text-muted-foreground hover:text-destructive"
+            @click="auth.logout()"
+          >
+            <LogOut class="size-4" />
+          </Button>
+        </div>
+      </SheetContent>
+    </Sheet>
+
+    <!-- Desktop Sidebar -->
+    <aside
+      class="hidden md:flex h-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground transition-all duration-200"
+      :class="sidebarCollapsed ? 'w-14' : 'w-56'"
+    >
+      <div
+        class="border-b border-sidebar-border"
+        :class="sidebarCollapsed ? 'flex flex-col items-center p-2' : 'p-4'"
+      >
+        <button
+          type="button"
+          class="flex w-full cursor-pointer items-center gap-2.5 text-left"
+          :class="sidebarCollapsed ? 'justify-center' : ''"
+          title="编辑个人资料"
+          @click="profileEditorRef?.open()"
+        >
+          <Avatar class="size-7 shrink-0">
+            <AvatarImage v-if="auth.user?.avatar_url" :src="auth.user.avatar_url" />
+            <AvatarFallback class="bg-primary/10 text-xs font-bold text-primary">
+              {{ (auth.user?.display_name || auth.user?.username || '?')[0] }}
+            </AvatarFallback>
+          </Avatar>
+          <div v-show="!sidebarCollapsed" class="min-w-0 flex-1">
+            <p class="text-sm font-semibold leading-tight">管理后台</p>
+            <p class="mt-0.5 truncate text-[11px] text-muted-foreground">
+              {{ displayName }}
+              <span v-if="displayName !== roleLabel" class="opacity-70"> · {{ roleLabel }}</span>
+            </p>
+          </div>
+        </button>
       </div>
 
-      <nav class="flex-1 p-2 space-y-0.5 overflow-y-auto" :class="sidebarCollapsed ? 'flex flex-col items-center px-1' : ''">
-        <div v-if="auth.isSuperAdmin || auth.hasPermission('dashboard.view') || auth.hasGroupPermission('documents') || auth.hasGroupPermission('users')" class="animate-slide-in" style="animation-delay: 0s">
-          <p v-show="!sidebarCollapsed" class="text-[10px] font-medium text-muted-foreground/50 uppercase tracking-wider px-3 pt-3 pb-1">系统管理</p>
-          <router-link @click="mobileSidebarOpen = false" to="/admin" class="flex items-center gap-2.5 rounded-md text-sm transition-colors hover:bg-sidebar-muted" :class="[
-            $route.path === '/admin' ? 'bg-sidebar-muted font-medium text-sidebar-foreground' : 'text-sidebar-foreground/80',
-            sidebarCollapsed ? 'w-9 h-9 justify-center px-0' : 'px-3 py-2'
-          ]" :title="sidebarCollapsed ? '总览' : ''">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><rect x="3" y="3" width="7" height="7" /><rect x="14" y="3" width="7" height="7" /><rect x="14" y="14" width="7" height="7" /><rect x="3" y="14" width="7" height="7" /></svg>
-            <span v-show="!sidebarCollapsed">总览</span>
-          </router-link>
-        </div>
+      <nav
+        class="flex-1 overflow-y-auto p-2 space-y-0.5"
+        :class="sidebarCollapsed ? 'flex flex-col items-center px-1' : ''"
+      >
+        <div v-for="group in navGroups" :key="group.label" class="w-full">
+          <p
+            v-show="!sidebarCollapsed"
+            class="px-3 pt-3 pb-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/60"
+          >
+            {{ group.label }}
+          </p>
 
-        <div v-if="auth.hasGroupPermission('documents')" class="animate-slide-in" style="animation-delay: 0.05s">
-          <p v-show="!sidebarCollapsed" class="text-[10px] font-medium text-muted-foreground/50 uppercase tracking-wider px-3 pt-3 pb-1">知识库</p>
-          <router-link @click="mobileSidebarOpen = false" to="/admin/documents" class="flex items-center gap-2.5 rounded-md text-sm transition-colors hover:bg-sidebar-muted" :class="[
-            $route.path === '/admin/documents' ? 'bg-sidebar-muted font-medium text-sidebar-foreground' : 'text-sidebar-foreground/80',
-            sidebarCollapsed ? 'w-9 h-9 justify-center px-0' : 'px-3 py-2'
-          ]" :title="sidebarCollapsed ? '文档管理' : ''">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
-            <span v-show="!sidebarCollapsed">文档管理</span>
-          </router-link>
-        </div>
+          <template v-for="item in group.items" :key="item.to">
+            <Tooltip v-if="sidebarCollapsed">
+              <TooltipTrigger as-child>
+                <router-link
+                  :to="item.to"
+                  class="mx-auto my-0.5 flex size-9 items-center justify-center rounded-lg transition-colors duration-150"
+                  :class="
+                    route.path === item.to
+                      ? 'bg-primary/10 text-primary'
+                      : 'text-sidebar-foreground/75 hover:bg-sidebar-muted hover:text-sidebar-foreground'
+                  "
+                  :aria-label="item.title"
+                >
+                  <component :is="item.icon" class="size-4" />
+                </router-link>
+              </TooltipTrigger>
+              <TooltipContent side="right">{{ item.title }}</TooltipContent>
+            </Tooltip>
 
-        <div v-if="auth.hasGroupPermission('users')" class="animate-slide-in" style="animation-delay: 0.1s">
-          <p v-show="!sidebarCollapsed" class="text-[10px] font-medium text-muted-foreground/50 uppercase tracking-wider px-3 pt-3 pb-1">用户</p>
-          <router-link @click="mobileSidebarOpen = false" to="/admin/users" class="flex items-center gap-2.5 rounded-md text-sm transition-colors hover:bg-sidebar-muted" :class="[
-            $route.path === '/admin/users' ? 'bg-sidebar-muted font-medium text-sidebar-foreground' : 'text-sidebar-foreground/80',
-            sidebarCollapsed ? 'w-9 h-9 justify-center px-0' : 'px-3 py-2'
-          ]" :title="sidebarCollapsed ? '用户管理' : ''">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-            <span v-show="!sidebarCollapsed">用户管理</span>
-          </router-link>
-        </div>
-
-        <div v-if="auth.hasPermission('agent.config')" class="animate-slide-in" style="animation-delay: 0.15s">
-          <p v-show="!sidebarCollapsed" class="text-[10px] font-medium text-muted-foreground/50 uppercase tracking-wider px-3 pt-3 pb-1">系统</p>
-          <router-link @click="mobileSidebarOpen = false" to="/admin/agent" class="flex items-center gap-2.5 rounded-md text-sm transition-colors hover:bg-sidebar-muted" :class="[
-            $route.path === '/admin/agent' ? 'bg-sidebar-muted font-medium text-sidebar-foreground' : 'text-sidebar-foreground/80',
-            sidebarCollapsed ? 'w-9 h-9 justify-center px-0' : 'px-3 py-2'
-          ]" :title="sidebarCollapsed ? '智能体配置' : ''">
-            <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-            <span v-show="!sidebarCollapsed">智能体配置</span>
-          </router-link>
+            <router-link
+              v-else
+              :to="item.to"
+              class="flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors duration-150"
+              :class="
+                route.path === item.to
+                  ? 'bg-primary/10 font-medium text-primary'
+                  : 'text-sidebar-foreground/80 hover:bg-sidebar-muted hover:text-sidebar-foreground'
+              "
+            >
+              <component :is="item.icon" class="size-4 shrink-0" />
+              <span>{{ item.title }}</span>
+            </router-link>
+          </template>
         </div>
       </nav>
 
-      <!-- Footer: collapse toggle + per-service status dots -->
-      <div class="border-t border-border shrink-0">
-        <!-- Expanded footer -->
-        <div v-show="!sidebarCollapsed" class="px-3 py-2">
-          <button
-            @click="sidebarCollapsed = !sidebarCollapsed"
-            class="hidden md:flex w-full items-center justify-center rounded-md px-2 py-1.5 mb-1 text-xs text-muted-foreground hover:text-foreground hover:bg-sidebar-muted transition-colors"
+      <!-- Desktop Footer -->
+      <div class="shrink-0 border-t border-sidebar-border">
+        <div v-if="!sidebarCollapsed" class="space-y-2.5 px-3 py-2.5">
+          <Button
+            variant="ghost"
+            size="xs"
+            class="w-full justify-center text-muted-foreground"
             title="收起侧栏"
+            @click="sidebarCollapsed = true"
           >
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><polyline points="15 18 9 12 15 6" /></svg>
-            <span class="ml-1.5">收起</span>
-          </button>
-          <div v-if="auth.isSuperAdmin || auth.hasPermission('dashboard.view') || auth.hasGroupPermission('documents') || auth.hasGroupPermission('users')">
-            <div v-if="!health.loaded" class="flex items-center gap-2 text-[10px] text-muted-foreground">
-              <span class="w-1.5 h-1.5 rounded-full bg-muted-foreground/30 animate-pulse" />
+            <ChevronLeft class="size-3.5" />
+            收起
+          </Button>
+
+          <div v-if="canSeeHealth" class="px-1">
+            <div
+              v-if="health.isPending.value && !health.data.value"
+              class="flex items-center gap-2 text-[11px] text-muted-foreground"
+            >
+              <span class="size-1.5 rounded-full bg-muted-foreground/40 animate-pulse" />
               检测中...
             </div>
-            <div v-else class="space-y-1">
-              <div v-for="svc in (health.data?.services || [])" :key="svc.name" class="flex items-center gap-2">
-                <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="dotColor(svc.status)" />
-                <span class="text-[10px] text-muted-foreground flex-1 truncate">{{ svc.name }}</span>
-                <span class="text-[9px] text-muted-foreground/50">{{ svc.status.startsWith('connected') || svc.status.startsWith('configured') ? '✓' : '✗' }}</span>
+            <div v-else class="space-y-1.5">
+              <div
+                v-for="svc in health.data.value?.services || []"
+                :key="svc.name"
+                class="flex items-center gap-2"
+              >
+                <span class="size-1.5 shrink-0 rounded-full" :class="serviceDotColor(svc.status)" />
+                <span class="flex-1 truncate text-[11px] text-muted-foreground">{{
+                  svc.name
+                }}</span>
+                <span
+                  class="text-[10px] font-medium"
+                  :class="
+                    isServiceOk(svc.status)
+                      ? 'text-green-600 dark:text-green-400'
+                      : svc.status === 'not configured'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-destructive'
+                  "
+                >
+                  {{
+                    isServiceOk(svc.status)
+                      ? '正常'
+                      : svc.status === 'not configured'
+                        ? '未配'
+                        : '异常'
+                  }}
+                </span>
               </div>
             </div>
           </div>
-          <div class="flex items-center justify-between mt-1.5 pt-1.5 border-t border-border/40">
-            <router-link @click="mobileSidebarOpen = false" to="/" class="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground hover:bg-sidebar-muted transition-colors" title="返回对话">
-              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="shrink-0"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-              对话
-            </router-link>
-            <div class="flex items-center gap-1.5">
-              <button @click="theme.toggle()" class="rounded-md p-1.5 text-muted-foreground hover:text-foreground hover:bg-sidebar-muted transition-colors" title="切换主题">
-                <svg v-if="theme.isDark" xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
-                <svg v-else xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-              </button>
-              <button @click="auth.logout()" class="rounded-md p-1.5 text-muted-foreground hover:text-destructive hover:bg-sidebar-muted transition-colors" title="退出登录">
-                <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
-              </button>
+
+          <div class="flex items-center justify-between border-t border-border/50 pt-2">
+            <Button as-child variant="ghost" size="xs">
+              <router-link to="/">
+                <MessageSquare class="size-3.5" />
+                对话
+              </router-link>
+            </Button>
+            <div class="flex items-center gap-0.5">
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                :title="theme.isDark ? '切换至浅色模式' : '切换至深色模式'"
+                @click="theme.toggle()"
+              >
+                <Sun v-if="theme.isDark" class="size-3.5" />
+                <Moon v-else class="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                class="text-muted-foreground hover:text-destructive"
+                title="退出登录"
+                @click="auth.logout()"
+              >
+                <LogOut class="size-3.5" />
+              </Button>
             </div>
           </div>
         </div>
-        <!-- Collapsed footer -->
-        <div v-show="sidebarCollapsed" class="flex flex-col items-center py-1 gap-1">
-          <button
-            @click="sidebarCollapsed = false"
-            class="hidden md:flex items-center justify-center rounded-md w-9 h-9 text-muted-foreground hover:text-foreground hover:bg-sidebar-muted transition-colors"
-            title="展开侧栏"
+
+        <div v-else class="flex flex-col items-center gap-1 py-2">
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                aria-label="展开侧栏"
+                @click="sidebarCollapsed = false"
+              >
+                <ChevronRight class="size-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="right">展开侧栏</TooltipContent>
+          </Tooltip>
+
+          <div
+            v-if="canSeeHealth && health.data.value"
+            class="flex flex-col items-center gap-1 py-1"
           >
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
-          </button>
-          <div v-if="(auth.isSuperAdmin || auth.hasPermission('dashboard.view') || auth.hasGroupPermission('documents') || auth.hasGroupPermission('users')) && health.loaded" class="flex flex-col items-center gap-1 py-0.5">
-            <div v-for="svc in (health.data?.services || [])" :key="svc.name">
-              <span class="block w-1.5 h-1.5 rounded-full" :class="dotColor(svc.status)" :title="svc.name" />
-            </div>
+            <Tooltip v-for="svc in health.data.value.services || []" :key="svc.name">
+              <TooltipTrigger as-child>
+                <span class="block size-1.5 rounded-full" :class="serviceDotColor(svc.status)" />
+              </TooltipTrigger>
+              <TooltipContent side="right">{{ svc.name }}: {{ svc.status }}</TooltipContent>
+            </Tooltip>
           </div>
-          <router-link @click="mobileSidebarOpen = false" to="/" class="flex items-center justify-center rounded-md w-9 h-9 text-muted-foreground hover:text-foreground hover:bg-sidebar-muted transition-colors" title="对话">
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          </router-link>
-          <button @click="theme.toggle()" class="flex items-center justify-center rounded-md w-9 h-9 text-muted-foreground hover:text-foreground hover:bg-sidebar-muted transition-colors" title="切换主题">
-            <svg v-if="theme.isDark" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
-            <svg v-else xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
-          </button>
-          <button @click="auth.logout()" class="flex items-center justify-center rounded-md w-9 h-9 text-muted-foreground hover:text-destructive hover:bg-sidebar-muted transition-colors" title="退出登录">
-            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
-          </button>
+
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button as-child variant="ghost" size="icon-sm">
+                <router-link to="/" aria-label="返回对话">
+                  <MessageSquare class="size-4" />
+                </router-link>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="right">返回对话</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button variant="ghost" size="icon-sm" @click="theme.toggle()">
+                <Sun v-if="theme.isDark" class="size-4" />
+                <Moon v-else class="size-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="right">
+              {{ theme.isDark ? '切换至浅色模式' : '切换至深色模式' }}
+            </TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger as-child>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                class="text-muted-foreground hover:text-destructive"
+                @click="auth.logout()"
+              >
+                <LogOut class="size-4" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent side="right">退出登录</TooltipContent>
+          </Tooltip>
         </div>
       </div>
     </aside>
 
-    <main class="flex-1 overflow-y-auto">
-      <!-- Mobile hamburger button (visible on all admin pages) -->
-      <div class="md:hidden fixed top-2 left-2 z-10">
-        <button
-          @click="mobileSidebarOpen = true"
-          class="rounded-md p-2 bg-card border border-border text-muted-foreground hover:text-foreground shadow-sm"
-          aria-label="打开菜单"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-        </button>
-      </div>
-
-      <!-- No permission warning -->
-      <div v-if="!auth.isSuperAdmin && !auth.hasPermission('dashboard.view') && !auth.hasGroupPermission('users') && !auth.hasGroupPermission('documents')" class="flex items-center justify-center h-full p-8">
-        <div class="text-center max-w-sm">
-          <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="mx-auto mb-4 text-muted-foreground/40"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-          <h2 class="text-lg font-semibold mb-2">暂无权限</h2>
-          <p class="text-sm text-muted-foreground">你尚未被授予任何管理权限，请联系系统管理员获取相应权限。</p>
+    <!-- Main content -->
+    <main
+      class="min-w-0 flex-1 overflow-y-auto bg-muted/25 [scrollbar-gutter:stable] dark:bg-background"
+    >
+      <div
+        v-if="!auth.hasAnyAdminAccess"
+        class="flex h-full items-center justify-center p-8 text-center"
+      >
+        <div class="max-w-sm">
+          <Lock class="mx-auto mb-4 size-10 text-muted-foreground/40" />
+          <h2 class="mb-2 text-lg font-semibold">暂无权限</h2>
+          <p class="text-sm text-muted-foreground">
+            你尚未被授予任何管理权限，请联系系统管理员获取相应权限。
+          </p>
         </div>
       </div>
-      <router-view v-else v-slot="{ Component }">
-        <div class="relative">
-          <transition name="page">
-            <component :is="Component" />
-          </transition>
-        </div>
+      <router-view v-else v-slot="{ Component, route: currentRoute }">
+        <Transition name="panel-fade" mode="out-in">
+          <component :is="Component" :key="currentRoute.path" />
+        </Transition>
       </router-view>
     </main>
-  </div>
 
-  <ProfileEditor ref="profileEditorRef" />
+    <ProfileEditor ref="profileEditorRef" />
+  </div>
 </template>

@@ -1,6 +1,16 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 
+declare module 'vue-router' {
+  interface RouteMeta {
+    guest?: boolean
+    requiresAuth?: boolean
+    requiresAdmin?: boolean
+    requiredPermission?: string
+    requiredGroup?: string
+  }
+}
+
 const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -30,37 +40,52 @@ const router = createRouter({
           path: 'documents',
           name: 'admin-documents',
           component: () => import('@/views/DocumentsView.vue'),
+          meta: { requiredGroup: 'documents' },
         },
         {
           path: 'users',
           name: 'admin-users',
           component: () => import('@/views/AdminUsers.vue'),
+          meta: { requiredGroup: 'users' },
         },
         {
           path: 'agent',
           name: 'admin-agent',
           component: () => import('@/views/AdminAgentConfig.vue'),
+          meta: { requiredPermission: 'agent.config' },
         },
       ],
+    },
+    {
+      path: '/:pathMatch(.*)*',
+      redirect: '/',
     },
   ],
 })
 
-router.beforeEach(async (to, _from, next) => {
+// Vue Router 5 return-value navigation guard (no deprecated next() calls)
+router.beforeEach(async (to) => {
   const auth = useAuthStore()
   if (!auth.isLoggedIn && auth.token) {
     await auth.fetchMe()
   }
 
   if (to.meta.requiresAuth && !auth.isLoggedIn) {
-    next('/login')
-  } else if (to.meta.guest && auth.isLoggedIn) {
-    next(auth.isAdmin ? '/admin' : '/')
-  } else if (to.meta.requiresAdmin && !auth.isAdmin) {
-    next('/')
-  } else {
-    next()
+    return '/login'
   }
+  if (to.meta.guest && auth.isLoggedIn) {
+    return auth.isAdmin ? '/admin' : '/'
+  }
+  if (to.meta.requiresAdmin && !auth.isAdmin) {
+    return '/'
+  }
+  if (to.meta.requiredPermission && !auth.hasPermission(to.meta.requiredPermission)) {
+    return '/admin'
+  }
+  if (to.meta.requiredGroup && !auth.hasGroupPermission(to.meta.requiredGroup)) {
+    return '/admin'
+  }
+  return true
 })
 
 export default router

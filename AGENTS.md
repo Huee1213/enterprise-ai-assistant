@@ -13,7 +13,7 @@
 - **向量库 / 嵌入**：Milvus 2.5（`langchain-milvus` / `pymilvus`）、FastEmbed（本地 ONNX 模型）或 OpenAI 兼容嵌入 API
 - **数据库 / 缓存**：PostgreSQL 16 + pgvector（SQLAlchemy 2.0 async + `asyncpg`）、Redis（Valkey 8）
 - **搜索**：SearXNG（自托管元搜索引擎）
-- **前端**：Vue 3 + TypeScript + Vite 6 + Pinia + Vue Router 4 + Tailwind CSS（CSS 变量 / shadcn/ui 风格）+ Axios + TanStack Vue Query + `marked` + `highlight.js` + `mammoth` + `lucide-vue-next`
+- **前端**：Vue 3.5 + TypeScript 6（`~6.0.3`）+ Vite 8（Rolldown）+ Pinia 4 + Pinia Colada 2（`@pinia/colada`）+ Vue Router 5 + Tailwind CSS v4（`@tailwindcss/vite` + CSS 变量）+ shadcn-vue（Reka UI，含 `TabsIndicator`）+ `@vueuse/core` + `@lucide/vue` + `vue-sonner` + Axios + `marked` + `highlight.js` + `DOMPurify` + `mammoth`；工程化使用 ESLint 10 + Prettier + Vitest 5 + `@vue/test-utils` + `jsdom`
 - **部署**：Docker Compose（6 个服务）、Nginx（端口 `80`，托管静态资源并反代 `/api/` 与 `/health`）
 
 ### Docker Compose 服务
@@ -61,21 +61,34 @@ enterprise-ai-assistant/
 │           ├── documents.py       # /api/documents/* 上传/批量上传/列表/详情/下载/删除
 │           └── agent_config.py    # /api/agent/config/* 配置 CRUD、重置、模型拉取、本地嵌入准备/应用/删除
 ├── frontend/
-│   ├── Dockerfile                 # node:20-alpine 构建（npmmirror），nginx:alpine 托管
+│   ├── Dockerfile                 # node:22-alpine 构建（npmmirror + npm ci），nginx:alpine 托管
 │   ├── nginx.conf                 # SPA fallback、/api/ SSE 代理、/health 代理、client_max_body_size 500M
-│   ├── package.json               # 仅定义 dev / build / preview 脚本
-│   ├── vite.config.ts             # 端口 5173，@ 别名指向 ./src，代理 /api -> http://localhost:8000
-│   ├── tailwind.config.js         # darkMode: 'class'，CSS 变量语义色与动画
+│   ├── .env.example               # 开发代理目标（VITE_API_PROXY_TARGET=http://localhost:8000）
+│   ├── package.json               # dev / build / preview / typecheck / lint / format / test / check
+│   ├── vite.config.ts             # 端口 5173，@ 别名，@tailwindcss/vite，dev-only vueDevTools，代理 /api 与 /health
+│   ├── vitest.config.ts           # Vitest 5 + jsdom 环境配置
+│   ├── eslint.config.mjs          # ESLint 10 Flat Config（Vue + TypeScript + Prettier）
+│   ├── .prettierrc.json           # Prettier 配置（semi: false 等）
+│   ├── tsconfig.json              # Solution-style refs（app + node，省略 TS 6 已弃用的 baseUrl）
+│   ├── tsconfig.app.json / tsconfig.node.json
+│   ├── components.json            # shadcn-vue 配置
 │   └── src/
-│       ├── main.ts                # 注册 Pinia、Router、VueQueryPlugin
-│       ├── App.vue                # 初始化主题与认证、stale-session 弹窗、退出与路由过渡遮罩
-│       ├── router/index.ts        # /login、/、/admin（dashboard/documents/users/agent）及守卫
-│       ├── api/                   # client.ts（Axios 拦截器）、chat.ts（SSE）、documents.ts
-│       ├── stores/                # auth.ts、chat.ts、health.ts、theme.ts
+│       ├── main.ts                # 注册 Pinia 4、PiniaColada 2、Router 5、vue-sonner 样式
+│       ├── App.vue                # TooltipProvider、Toaster、stale-session 弹窗、退出与路由过渡
+│       ├── styles/index.css       # Tailwind v4 @theme inline、统一 CSS 过渡系统、highlight.js 明暗主题
+│       ├── lib/utils.ts           # shadcn-vue cn() 工具
+│       ├── router/index.ts        # Vue Router 5 路由与按权限守卫（含 404 兜底）
+│       ├── api/                   # client.ts、sse.ts、chat.ts、documents.ts、users.ts、agentConfig.ts、health.ts
+│       ├── queries/               # Pinia Colada 查询（health、documents、users、agentConfig、chat）
+│       ├── composables/           # useAgentConfig.ts、useTabDirection.ts（+ __tests__/）
+│       ├── stores/                # auth.ts、chat.ts、theme.ts + __tests__/
 │       ├── types/index.ts         # Message、AgentStep、SSEEvent 等共享类型
-│       ├── utils/avatar.ts        # 头像 URL 校验（不暴露内部上传路径）
-│       ├── components/            # agent/、chat/、common/、documents/、layout/
+│       ├── utils/                 # avatar.ts、markdown.ts、csv.ts、format.ts、password.ts + __tests__/
+│       ├── components/            # ui/（26 组 130 文件）、admin/{users,agent}/、agent/、chat/（含 __tests__/）、common/、documents/、layout/
 │       └── views/                 # LoginView、ChatView、AdminLayout、AdminDashboard、AdminAgentConfig、AdminUsers、DocumentsView
+├── .github/workflows/
+│   └── frontend-ci.yml            # GitHub Actions 前端质量门禁（Node 22 + npm run typecheck/lint/format:check/test/build）
+├── .editorconfig                  # 仓库统一缩进、编码与换行符
 ├── searxng/
 │   └── settings.yml.example       # SearXNG 示例配置（运行时需复制为 settings.yml，已 gitignore）
 ├── docker-compose.yml
@@ -104,14 +117,19 @@ curl http://localhost:8000/health
 
 ### 前端本地开发与构建（在 `frontend/` 下）
 
-```bash
-npm install
-npm run dev      # 启动 Vite 开发服务器（5173），代理 /api 到 localhost:8000
-npm run build    # Vite 生产构建
-npm run preview  # 预览构建产物
-```
+要求 Node.js 22+：
 
-`frontend/package.json` 目前未配置 `lint`、`test`、`typecheck` 脚本；需要做 TypeScript 检查时可执行 `npx vue-tsc --noEmit`。
+```bash
+cp .env.example .env   # 按需修改 VITE_API_PROXY_TARGET（默认 http://localhost:8000）
+npm ci                 # 或 npm install
+npm run dev            # 启动 Vite 8 开发服务器（5173），代理 /api 与 /health
+npm run typecheck      # vue-tsc -p tsconfig.app.json --noEmit && vue-tsc -p tsconfig.node.json --noEmit
+npm run lint           # ESLint 10 检查（npm run lint:fix 自动修复）
+npm run format:check   # Prettier 检查（npm run format 自动格式化）
+npm run test           # Vitest 5 单测/组件测试（jsdom；npm run test:watch 监听）
+npm run build          # Vite 8 生产构建
+npm run check          # 完整质量门禁：typecheck && lint && format:check && test && build
+```
 
 ### 后端本地运行（在 `backend/` 下）
 
@@ -123,10 +141,8 @@ uvicorn app.main:app --reload --port 8000
 
 ### 验证与测试现状
 
-仓库当前没有自动化测试套件、CI 工作流（无 `.github/workflows`）或代码格式化配置。`.gitignore` 会忽略 `backend/check_*.py`、`backend/test_*.py`、`backend/verify_*.py`。提交改动前建议至少执行：
-
-- 前端：`npm run build`（及按需 `npx vue-tsc --noEmit`）
-- 后端：`python -m py_compile <修改的 .py 文件>` 或在 Docker 环境中验证启动与对应接口
+- **前端**：已建立完整工程化门禁与测试套件（ESLint 10、Prettier 3、Vitest 5 + `@vue/test-utils` + `jsdom`、`.editorconfig`、`frontend/.env.example`），并配置 GitHub Actions CI（[`.github/workflows/frontend-ci.yml`](.github/workflows/frontend-ci.yml)，在 `frontend/**` 变动时执行 `typecheck`、`lint`、`format:check`、`test`、`build`）。提交前端改动前必须确保 `npm run check` 通过。
+- **后端**：当前仍无自动化测试套件或 CI 工作流。`.gitignore` 会忽略 `backend/check_*.py`、`backend/test_*.py`、`backend/verify_*.py`。提交后端改动前建议执行 `python -m py_compile <修改的 .py 文件>` 或在 Docker 环境中验证启动与对应接口。
 
 ## 核心约定与注意事项
 
@@ -166,9 +182,12 @@ uvicorn app.main:app --reload --port 8000
 ### 前端约定
 
 - 使用 `@/` 路径别名指向 `frontend/src/`。
-- 样式采用 Tailwind CSS 与语义 CSS 变量（`bg-background`、`text-foreground`、`bg-card`、`border-border` 等），`darkMode: 'class'`，所有 UI 改动须兼顾浅色/深色主题和桌面/移动端响应式布局。
+- 样式采用 Tailwind CSS v4（CSS-first `@theme inline`、`src/styles/index.css`）与语义 CSS 变量（`bg-background`、`text-foreground`、`bg-card`、`border-border` 等），`dark` 类切换深色模式；基础 UI 组件统一使用 `src/components/ui/`（shadcn-vue / Reka UI，含 `TabsIndicator` 滑块）与 `@lucide/vue` 图标，动效与过渡统一使用 `src/styles/index.css` 的 CSS 过渡类（`fade` / `page` / `panel-fade` / `tab-forward` / `tab-backward` / `slide-down` / `scale-fade` / `drawer-right`）及 `src/composables/useTabDirection.ts`，消息提示使用 `vue-sonner`。所有 UI 改动须兼顾浅色/深色主题和桌面/移动端响应式布局。
+- 状态与数据请求：全局客户端状态使用 Pinia 4，服务端缓存/轮询查询使用 Pinia Colada 2（`src/queries/`）。
 - 面向用户的界面文案与提示使用简体中文。
-- 普通 API 请求统一通过 `frontend/src/api/client.ts` 的 `apiClient`，以复用 401 与 `stale-session`（跨设备踢出）拦截逻辑；SSE 流式请求参照 `frontend/src/api/chat.ts` 使用 `fetch` + `ReadableStream` 并手动处理 `dispatchStaleSession()`。
+- Markdown 渲染统一经 `src/utils/markdown.ts`（`marked` + `highlight.js` + `DOMPurify`），避免未消毒 HTML 与内联事件处理器。
+- 普通 API 请求统一通过 `frontend/src/api/client.ts` 的 `apiClient`，以复用 Bearer Token 注入、401 `auth-expired` 与 `stale-session`（跨设备踢出）拦截逻辑；SSE 流式请求统一通过 `frontend/src/api/sse.ts` 处理 `fetch` + `ReadableStream` 与 `dispatchStaleSession()`。
+- Prettier 启用 `semi: false`，**禁止**在 Vue 模板事件属性中书写多语句表达式（如 `@click="a = false; b()"`），须提取到 `<script setup>` 函数，否则 `@vue/compiler-core` 构建会报解析错误。
 
 ### 镜像加速与已知实现细节
 
@@ -176,7 +195,6 @@ uvicorn app.main:app --reload --port 8000
 - **已知差异（改动相关模块时留意）**：
   - `backend/app/agent/tools.py` 中的 `SummarizeTool` 与 `backend/app/routes/chat.py` 中的 `_post_stream_tasks` 当前直接使用 `settings.llm_*` 而非 `get_effective_config()`，且 `chat_stream` / `chat_simple` 仍直接校验 `settings.llm_api_key`。
   - `backend/app/routes/agent_config.py` 中 `embedding_prepare` 的前缀校验失败分支引用了未定义的 `_sse_events`（模块内辅助函数为 `_sses`）。
-  - `frontend/vite.config.ts` 的开发代理仅配置了 `/api`，未配置 `/health`（Nginx 生产配置中两者都有代理）。
 
 ## 提交与文档规范
 

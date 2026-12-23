@@ -1,6 +1,13 @@
 import apiClient from './client'
-import { dispatchStaleSession } from './client'
-import type { ChatRequest, ChatResponse, SSEEvent } from '@/types'
+import { consumeSSEStream } from './sse'
+import type {
+  ChatRequest,
+  ChatResponse,
+  ChatSuggestion,
+  ConversationMessageDTO,
+  ConversationSummaryItem,
+  SSEEvent,
+} from '@/types'
 
 export async function sendChatMessage(request: ChatRequest): Promise<ChatResponse> {
   const { data } = await apiClient.post<ChatResponse>('/chat/simple', request)
@@ -11,66 +18,33 @@ export function createChatStream(
   request: ChatRequest,
   onEvent: (event: SSEEvent) => void,
   onError: (error: Error) => void,
-  onComplete: () => void
+  onComplete: () => void,
+  onAbort?: () => void,
 ): AbortController {
   const controller = new AbortController()
-  const token = localStorage.getItem('token')
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`
-  }
 
-  fetch('/api/chat/stream', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(request),
+  consumeSSEStream<SSEEvent>('/api/chat/stream', request, {
     signal: controller.signal,
+    onEvent: (parsed) => {
+      onEvent({
+        event: parsed.event,
+        data: parsed.data,
+      })
+    },
   })
-    .then(async (response) => {
-      if (!response.ok) {
-        const errorData = await response.json().catch(() => ({}))
-        const detail = errorData.detail || `HTTP ${response.status}`
-        if (response.status === 401 && typeof detail === 'string' && detail.includes('已在其他地方登录') && token) {
-          dispatchStaleSession()
-        }
-        throw new Error(detail)
-      }
-
-      const reader = response.body?.getReader()
-      if (!reader) throw new Error('No response body')
-
-      const decoder = new TextDecoder()
-      let buffer = ''
-
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() || ''
-
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            try {
-              const parsed = JSON.parse(line.slice(6))
-              onEvent({
-                event: parsed.event,
-                data: parsed.data,
-              })
-            } catch {
-              // skip malformed data
-            }
-          }
-        }
-      }
-
+    .then(() => {
       onComplete()
     })
-    .catch((err) => {
-      if (err.name !== 'AbortError') {
-        onError(err)
+    .catch((err: unknown) => {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        onAbort?.()
+        return
       }
+      if (err instanceof Error && err.name === 'AbortError') {
+        onAbort?.()
+        return
+      }
+      onError(err instanceof Error ? err : new Error(String(err)))
     })
 
   return controller
@@ -81,13 +55,17 @@ export async function generateTitle(message: string): Promise<string> {
   return data.title
 }
 
-export async function fetchConversations(): Promise<{ conversation_id: string; title: string; latest: string }[]> {
-  const { data } = await apiClient.get('/chat/conversations')
+export async function fetchConversations(): Promise<ConversationSummaryItem[]> {
+  const { data } = await apiClient.get<{ conversations?: ConversationSummaryItem[] }>(
+    '/chat/conversations',
+  )
   return data.conversations || []
 }
 
-export async function fetchConversationMessages(convId: string): Promise<{ id: number; role: string; content: string; metadata?: string; timestamp: string }[]> {
-  const { data } = await apiClient.get(`/chat/conversations/${convId}`)
+export async function fetchConversationMessages(convId: string): Promise<ConversationMessageDTO[]> {
+  const { data } = await apiClient.get<{ messages?: ConversationMessageDTO[] }>(
+    `/chat/conversations/${convId}`,
+  )
   return data.messages || []
 }
 
@@ -100,7 +78,9 @@ export async function saveConversationTitle(convId: string, title: string): Prom
 }
 
 export async function regenerateConversationTitle(convId: string): Promise<string> {
-  const { data } = await apiClient.post(`/chat/conversations/${convId}/regenerate-title`)
+  const { data } = await apiClient.post<{ title: string }>(
+    `/chat/conversations/${convId}/regenerate-title`,
+  )
   return data.title
 }
 
@@ -121,23 +101,20 @@ export async function deleteMessage(convId: string, msgDbId: number): Promise<vo
 }
 
 export async function bulkDeleteMessages(convId: string, msgDbIds: number[]): Promise<void> {
-  await apiClient.post(`/chat/conversations/${convId}/messages/bulk-delete`, { message_ids: msgDbIds })
+  await apiClient.post(`/chat/conversations/${convId}/messages/bulk-delete`, {
+    message_ids: msgDbIds,
+  })
 }
 
-export async function searchMessages(convId: string, q: string): Promise<{ id: number; role: string; timestamp: string; snippet: string }[]> {
+export async function searchMessages(
+  convId: string,
+  q: string,
+): Promise<{ id: number; role: string; timestamp: string; snippet: string }[]> {
   const { data } = await apiClient.get(`/chat/conversations/${convId}/search`, { params: { q } })
   return data.matches || []
 }
 
-export interface ChatSuggestion {
-  id: string
-  title: string
-  question: string
-  source: string
-}
-
 export async function fetchSuggestions(): Promise<ChatSuggestion[]> {
-  const { data } = await apiClient.get('/chat/suggestions')
+  const { data } = await apiClient.get<{ suggestions?: ChatSuggestion[] }>('/chat/suggestions')
   return data.suggestions || []
 }
-

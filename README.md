@@ -37,13 +37,13 @@
 | **缓存** | Redis (valkey) |
 | **LLM 提供商** | LiteLLM（OpenAI / DeepSeek / Anthropic / OpenRouter 等） |
 | **搜索引擎** | SearXNG（自托管元搜索引擎） |
-| **前端** | Vue 3 + TypeScript + Vite |
-| **样式** | Tailwind CSS, CSS 变量（shadcn/ui 风格） |
-| **状态管理** | Pinia |
+| **前端** | Vue 3.5 + TypeScript 6 + Vite 8 + Vue Router 5 |
+| **样式与组件** | Tailwind CSS v4 + shadcn-vue（Reka UI，含 `TabsIndicator` 滑块）+ `@lucide/vue` + `vue-sonner` + 原生 CSS 过渡动画 |
+| **状态与数据请求** | Pinia 4 + Pinia Colada 2 + Axios + Server-Sent Events |
 | **认证** | JWT（pyjwt）+ SHA256 |
-| **API 客户端** | Axios, Server-Sent Events |
-| **DOCX 预览** | mammoth.js（浏览器端 DOCX → HTML 转换） |
-| **部署** | Docker, docker-compose, Nginx |
+| **渲染与预览** | `marked` + `highlight.js` + `DOMPurify` + `mammoth.js`（浏览器端 DOCX → HTML 转换） |
+| **工程化与测试** | ESLint 10 + Prettier + Vitest + `@vue/test-utils` + GitHub Actions |
+| **部署** | Docker（前端 `node:22-alpine` 构建）, docker-compose, Nginx |
 
 ---
 
@@ -81,21 +81,29 @@ enterprise-ai-assistant/
 │   │       └── health.py        # 健康检查
 │   ├── Dockerfile
 │   └── requirements.txt
-├── frontend/                     # Vue 3 + TypeScript 前端
+├── frontend/                     # Vue 3.5 + TypeScript 6 + Vite 8 前端
 │   ├── src/
-│   │   ├── main.ts              # 应用入口
-│   │   ├── App.vue              # 根组件 + 退出登录遮罩
-│   │   ├── router/index.ts      # 路由 + 守卫
-│   │   ├── stores/              # Pinia（chat, auth, theme, health）
-│   │   ├── api/                 # API 客户端 + SSE 流式
-│   │   ├── utils/               # 共享工具（avatar URL 安全等）
+│   │   ├── main.ts              # 应用入口（Pinia 4、Pinia Colada 2、Router、Toaster）
+│   │   ├── App.vue              # 根组件 + stale-session 弹窗 + 过渡遮罩
+│   │   ├── styles/index.css     # Tailwind CSS v4 语义变量与主题样式
+│   │   ├── router/index.ts      # Vue Router 5 路由与权限守卫
+│   │   ├── stores/              # Pinia（auth, chat, theme）+ 单元测试
+│   │   ├── queries/             # Pinia Colada 查询（health, documents, users, agentConfig, chat）
+│   │   ├── composables/         # 可复用组合式函数（useAgentConfig, useTabDirection）
+│   │   ├── api/                 # client, sse, chat, documents, users, agentConfig, health
+│   │   ├── lib/utils.ts         # shadcn-vue 通用工具（cn）
+│   │   ├── utils/               # avatar, markdown(DOMPurify), csv, format, password + 测试
 │   │   ├── types/               # TypeScript 类型定义
 │   │   ├── components/
-│   │   │   ├── chat/            # ChatMessage, ChatInput, ChatContainer
-│   │   │   ├── documents/       # DocumentUpload, DocumentList
+│   │   │   ├── ui/              # shadcn-vue 基础组件（26 组，基于 Reka UI）
+│   │   │   ├── admin/
+│   │   │   │   ├── users/       # 用户管理模块化子组件（8 个）
+│   │   │   │   └── agent/       # 智能体配置模块化子组件（7 个）
+│   │   │   ├── chat/            # ChatMessage, ChatInput, ChatContainer + 测试
+│   │   │   ├── documents/       # DocumentUpload, DocumentList, DocumentDetailDialog
 │   │   │   ├── layout/          # Sidebar, ThemeToggle
 │   │   │   ├── agent/           # AgentDebugPanel（按消息查看的调试面板）
-│   │   │   └── common/          # ConfirmDialog, ProfileEditor, ConfigTooltip（通用弹窗/资料编辑/配置描述）
+│   │   │   └── common/          # ConfirmDialog, ProfileEditor, ConfigTooltip, PermissionSelector
 │   │   └── views/
 │   │       ├── ChatView.vue     # 员工/管理员聊天工作台
 │   │       ├── LoginView.vue    # 登录
@@ -104,8 +112,15 @@ enterprise-ai-assistant/
 │   │       ├── AdminAgentConfig.vue # 智能体配置管理
 │   │       ├── AdminUsers.vue   # 用户管理
 │   │       └── DocumentsView.vue # 文档管理（上传/详情/预览）
-│   ├── Dockerfile
+│   ├── .env.example             # 前端代理环境变量示例（VITE_API_PROXY_TARGET）
+│   ├── eslint.config.mjs        # ESLint 10 Flat Config
+│   ├── .prettierrc.json         # Prettier 规则配置
+│   ├── vitest.config.ts         # Vitest + jsdom 测试配置
+│   ├── Dockerfile               # node:22-alpine 构建 + nginx:alpine 托管
 │   └── package.json
+├── .github/workflows/
+│   └── frontend-ci.yml          # 前端 CI（typecheck/lint/format/test/build）
+├── .editorconfig                # 统一编辑器缩进与换行规范
 ├── searxng/                      # SearXNG 配置（必须从 .example 复制）
 │   ├── settings.yml              # （已 gitignore，需从 .example 复制并填写 secret_key）
 │   └── settings.yml.example      # 示例配置（secret_key 须替换）
@@ -210,6 +225,30 @@ curl -X POST http://localhost:8000/api/chat/simple \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer <你的token>" \
   -d '{"message": "企业 AI 知识助手是什么？", "use_agent": false}'
+```
+
+---
+
+## 💻 前端本地开发与质量检查
+
+前端要求 Node.js 22+（Docker 构建阶段已升级为 `node:22-alpine`）。如需在本地启动前端开发服务器并代理至后端 API / 健康检查接口：
+
+```bash
+cd frontend
+cp .env.example .env   # 可按需调整 VITE_API_PROXY_TARGET（默认 http://localhost:8000）
+npm ci                 # 或 npm install
+npm run dev            # 启动 Vite 开发服务器（5173），已代理 /api 与 /health
+```
+
+常用工程化与质量检查脚本（与 [`.github/workflows/frontend-ci.yml`](.github/workflows/frontend-ci.yml) 一致）：
+
+```bash
+npm run typecheck      # vue-tsc 类型检查（app + node tsconfig）
+npm run lint           # ESLint 10 静态检查（npm run lint:fix 自动修复）
+npm run format:check   # Prettier 格式校验（npm run format 自动格式化）
+npm run test           # Vitest 单元测试与组件测试（jsdom）
+npm run build          # Vite 8 生产构建
+npm run check          # 一键执行 typecheck → lint → format:check → test → build
 ```
 
 ---

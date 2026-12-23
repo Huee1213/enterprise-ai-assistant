@@ -1,121 +1,140 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from 'vue'
-import { marked, Renderer } from 'marked'
+import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { toast } from 'vue-sonner'
+import {
+  ArrowUp,
+  Check,
+  ChevronRight,
+  Copy,
+  Loader2,
+  Paperclip,
+  Pencil,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+} from '@lucide/vue'
 import type { Message } from '@/types'
 import { useAuthStore } from '@/stores/auth'
+import { handleMarkdownCopyClick, renderMarkdown, splitHighlightParts } from '@/utils/markdown'
+import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
-const auth = useAuthStore()
-
-const props = defineProps<{
+interface Props {
   message: Message
   isStreaming?: boolean
   msgIndex?: number
-  selectMode?: boolean
-  selected?: boolean
   searchQuery?: string
   isLastMsg?: boolean
   followed?: boolean
-}>()
+}
+
+const props = withDefaults(defineProps<Props>(), {
+  isStreaming: false,
+  msgIndex: 0,
+  searchQuery: '',
+  isLastMsg: false,
+  followed: false,
+})
 
 const emit = defineEmits<{
   edit: [msgId: string, newContent: string]
   retry: [msgId: string]
   deleteMsg: [msgId: string]
-  toggleSelect: [msgId: string]
   viewSteps: [msgId: string]
 }>()
 
+const auth = useAuthStore()
 const isAdmin = computed(() => auth.isAdmin)
 
 const editing = ref(false)
 const editText = ref('')
 const copied = ref(false)
+const reasoningOpen = ref(false)
+const editTextareaRef = useTemplateRef<HTMLTextAreaElement>('editTextareaRef')
 
-// Language name mapping
-const LANG_LABELS: Record<string, string> = {
-  js: 'JavaScript', javascript: 'JavaScript', ts: 'TypeScript', typescript: 'TypeScript',
-  py: 'Python', python: 'Python',
-  java: 'Java',
-  go: 'Go', golang: 'Go',
-  rs: 'Rust', rust: 'Rust',
-  cpp: 'C++', c: 'C', cs: 'C#', csharp: 'C#',
-  rb: 'Ruby', ruby: 'Ruby',
-  php: 'PHP',
-  swift: 'Swift', kt: 'Kotlin', kotlin: 'Kotlin',
-  sh: 'Shell', bash: 'Bash', zsh: 'Zsh',
-  ps1: 'PowerShell', powershell: 'PowerShell', pwsh: 'PowerShell',
-  cmd: 'CMD', bat: 'Batch',
-  sql: 'SQL',
-  html: 'HTML', xml: 'XML', json: 'JSON', yaml: 'YAML', yml: 'YAML',
-  md: 'Markdown', markdown: 'Markdown',
-  dockerfile: 'Dockerfile', docker: 'Docker',
-  nginx: 'Nginx', conf: 'Config',
-  diff: 'Diff',
-  text: 'Text', plain: 'Plain',
+const isUser = computed(() => props.message.role === 'user')
+
+const renderedAssistantHtml = computed(() =>
+  isUser.value ? '' : renderMarkdown(props.message.content, props.searchQuery),
+)
+
+const userTextParts = computed(() =>
+  isUser.value ? splitHighlightParts(props.message.content, props.searchQuery) : [],
+)
+
+const latestStep = computed(() => {
+  const steps = props.message.steps
+  if (!steps || steps.length === 0) return null
+  return steps[steps.length - 1]
+})
+
+const agentStatusText = computed(() => {
+  if (!props.isStreaming) return '处理完成'
+  const step = latestStep.value
+  if (!step) return '思考中...'
+  if (step.action === 'llm_call') return '分析中...'
+  if (step.action === 'tool_execution') {
+    const toolName = (step.name || '').toLowerCase()
+    const fallback = (step.output || '').toLowerCase()
+    const target = toolName || fallback
+    if (target.includes('get_current_time') || target.includes('current time')) {
+      return '查询时间...'
+    }
+    if (target.includes('knowledge_search') || target.includes('knowledge')) {
+      return '搜索知识库...'
+    }
+    if (target.includes('web_search') || target.includes('web')) {
+      return '搜索网络...'
+    }
+    if (target.includes('summarize') || target.includes('summary')) {
+      return '生成摘要...'
+    }
+    return '执行工具...'
+  }
+  return '处理中...'
+})
+
+async function onMarkdownClick(event: MouseEvent) {
+  const ok = await handleMarkdownCopyClick(event)
+  if (ok) toast.success('已复制到剪贴板')
 }
-
-function langLabel(lang: string): string {
-  return LANG_LABELS[lang.toLowerCase()] || lang
-}
-
-// Custom marked renderer with enhanced code blocks
-const renderer = new Renderer()
-renderer.code = function ({ text, lang, escaped }) {
-  const label = lang ? langLabel(lang) : 'Code'
-  const id = `cb-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-  // Escape HTML in raw code text for safe display
-  const code = text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-  return `<div class="code-block group relative my-3 rounded-lg border border-border overflow-hidden bg-card">
-    <div class="flex items-center justify-between px-3 py-1.5 bg-muted/60 border-b border-border text-[10px] text-muted-foreground">
-      <span class="font-medium">${label}</span>
-      <button
-        onclick="(function(btn){
-          var code = btn.closest('.code-block').querySelector('pre code');
-          var text = code.textContent || code.innerText;
-          navigator.clipboard.writeText(text).then(function(){
-            btn.textContent = '已复制';
-            btn.classList.add('text-green-500');
-            setTimeout(function(){ btn.textContent = '复制'; btn.classList.remove('text-green-500'); }, 2000);
-          });
-        })(this)"
-        class="code-copy opacity-0 group-hover:opacity-100 transition-opacity px-1.5 py-0.5 rounded hover:bg-muted-foreground/10"
-      >复制</button>
-    </div>
-    <pre class="p-3 overflow-x-auto text-xs leading-relaxed"><code>${code}</code></pre>
-  </div>`
-}
-
-marked.setOptions({ renderer })
 
 async function copyContent() {
   if (!props.message.content) return
   try {
     await navigator.clipboard.writeText(props.message.content)
     copied.value = true
-    setTimeout(() => { copied.value = false }, 2000)
-  } catch { /* ignore */ }
+    window.setTimeout(() => {
+      copied.value = false
+    }, 2000)
+  } catch {
+    toast.error('复制失败')
+  }
 }
 
-const renderedContent = computed(() => {
-  if (!props.message.content) return ''
-  return marked.parse(props.message.content, { async: false }) as string
-})
+function adjustEditHeight() {
+  const el = editTextareaRef.value
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = `${Math.min(el.scrollHeight, 240)}px`
+}
 
 function startEdit() {
   editText.value = props.message.content
   editing.value = true
+  void nextTick(() => {
+    const el = editTextareaRef.value
+    if (!el) return
+    adjustEditHeight()
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+  })
 }
 
 function cancelEdit() {
   editing.value = false
   editText.value = ''
-}
-
-function handleRetry() {
-  emit('retry', props.message.id)
 }
 
 function submitEdit() {
@@ -129,6 +148,7 @@ function submitEdit() {
 }
 
 function handleEditKeydown(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return
   if (e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault()
     submitEdit()
@@ -138,185 +158,298 @@ function handleEditKeydown(e: KeyboardEvent) {
   }
 }
 
-const isUser = computed(() => props.message.role === 'user')
-const isAssistant = computed(() => props.message.role === 'assistant')
-
-const latestStep = computed(() => {
-  if (!props.message.steps || props.message.steps.length === 0) return null
-  return props.message.steps[props.message.steps.length - 1]
+const timeLabel = computed(() => {
+  const d = new Date(props.message.timestamp)
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('zh-CN', { hour12: false })
 })
-
-const agentStatusText = computed(() => {
-  if (!props.isStreaming) return '处理完成'
-  const step = latestStep.value
-  if (!step) return '思考中...'
-  switch (step.action) {
-    case 'llm_call':
-      return '分析中...'
-    case 'tool_execution':
-      const out = (step.output || '').toLowerCase()
-      if (out.includes('get_current_time') || out.includes('current time')) return '查询时间...'
-      if (out.includes('knowledge_search') || out.includes('knowledge')) return '搜索知识库...'
-      if (out.includes('web_search') || out.includes('web') || out.includes('search')) return '搜索网络...'
-      if (out.includes('summarize') || out.includes('summary')) return '生成摘要...'
-      return '处理中...'
-    default:
-      return '处理中...'
-  }
-})
-
 </script>
 
 <template>
   <div
-    class="flex gap-3 group items-start"
-    :class="[isUser ? 'flex-row-reverse' : 'flex-row', isUser ? 'animate-slide-in-right' : 'animate-fade-in-up']"
-    :style="msgIndex != null ? { animationDelay: `${Math.min(msgIndex * 0.05, 0.3)}s` } : {}"
-    @click="selectMode && emit('toggleSelect', message.id)"
-    :role="selectMode ? 'button' : undefined"
+    class="group flex w-full flex-col"
+    :class="isUser ? 'items-end animate-slide-in-right' : 'items-start animate-fade-in-up'"
+    :style="{ animationDelay: `${Math.min(props.msgIndex * 0.04, 0.2)}s` }"
   >
-    <!-- Select checkbox mode -->
-    <div v-if="selectMode" class="shrink-0 mt-2.5">
-      <div class="w-4.5 h-4.5 rounded border flex items-center justify-center transition-colors cursor-pointer" :class="selected ? 'bg-primary border-primary' : 'border-border hover:border-muted-foreground'" style="width:18px;height:18px">
-        <svg v-if="selected" xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" class="text-primary-foreground"><polyline points="20 6 9 17 4 12"/></svg>
-      </div>
-    </div>
-    <div v-else class="shrink-0 w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold mt-1 overflow-hidden"
-      :class="isUser ? 'bg-primary/10 text-primary' : 'bg-secondary text-secondary-foreground'"
-    >
-      <img v-if="isUser && auth.user?.avatar_url" :src="auth.user.avatar_url" class="w-full h-full object-cover" @error="$event.target.style.display='none'" />
-      <span v-else>{{ isUser ? (auth.user?.display_name || auth.user?.username || '我')[0] : 'AI' }}</span>
-    </div>
-
-    <div class="flex-1 max-w-[80%] flex flex-col gap-0.5" :class="isUser ? 'items-end' : 'items-start'">
+    <!-- User message -->
+    <template v-if="isUser">
       <div
-        class="rounded-2xl px-4 py-3 relative w-fit"
-        :class="isUser
-          ? 'bg-primary/10 text-foreground rounded-tr-sm'
-          : 'bg-card text-card-foreground border border-border rounded-tl-sm'"
+        class="relative max-w-full transition-all duration-150"
+        :class="
+          editing
+            ? 'w-full max-w-2xl rounded-2xl rounded-tr-sm border border-primary/50 bg-card px-3.5 pt-2.5 pb-2 text-card-foreground shadow-sm ring-2 ring-primary/15'
+            : 'max-w-[85%] rounded-[22px] rounded-tr-md bg-primary/10 px-4 py-2.5 text-[15px] leading-[1.65] text-foreground sm:max-w-[74%] dark:bg-primary/15'
+        "
       >
-        <!-- Edit button for user messages -->
-        <button
-          v-if="isUser && !isStreaming && !editing && !selectMode"
-          @click="startEdit"
-          class="absolute -top-2 -right-2 opacity-0 group-hover:opacity-100 transition-opacity rounded-full bg-background border border-border p-1 shadow-sm hover:bg-muted"
-          title="编辑问题"
-        >
-          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-muted-foreground">
-            <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-          </svg>
-        </button>
-
-        <!-- Edit mode for user messages -->
-        <div v-if="isUser && editing">
+        <div v-if="editing" class="w-full">
           <textarea
+            ref="editTextareaRef"
             v-model="editText"
+            rows="1"
+            placeholder="编辑问题..."
+            class="min-h-[48px] max-h-[240px] w-full resize-none bg-transparent px-1 py-1 text-sm leading-relaxed text-foreground placeholder:text-muted-foreground/70 focus:outline-none"
+            @input="adjustEditHeight"
             @keydown="handleEditKeydown"
-            class="w-full rounded-lg border border-input bg-background text-foreground p-2 text-sm resize-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring min-h-[60px]"
-            rows="3"
           />
-          <div class="flex gap-2 mt-2 justify-end">
-            <button
-              @click="cancelEdit"
-              class="text-xs px-3 py-1.5 rounded-md border border-border hover:bg-muted transition-colors"
-            >
-              取消
-            </button>
-            <button
-              @click="submitEdit"
-              class="text-xs px-3 py-1.5 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
-              :disabled="!editText.trim()"
-            >
-              重新提问
-            </button>
-          </div>
-        </div>
-
-        <!-- Streaming thinking indicator -->
-        <div v-else-if="isStreaming && !message.content && !message.steps?.length" class="flex gap-1 py-2">
-          <span class="w-2 h-2 rounded-full bg-muted-foreground/40 animate-pulse-dot" />
-          <span class="w-2 h-2 rounded-full bg-muted-foreground/40 animate-pulse-dot" style="animation-delay: 0.2s" />
-          <span class="w-2 h-2 rounded-full bg-muted-foreground/40 animate-pulse-dot" style="animation-delay: 0.4s" />
-        </div>
-
-        <!-- Agent status (same compact view for all roles; details live in Agent 调试面板) -->
-        <div v-if="!isUser && message.steps && message.steps.length > 0" class="mb-3">
-          <button
-            type="button"
-            @click="emit('viewSteps', message.id)"
-            class="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-left transition-all"
-            :class="[
-              isAdmin
-                ? 'bg-muted/40 hover:bg-muted/70 hover:border-border cursor-pointer border border-transparent'
-                : 'bg-muted/40',
-              followed ? 'ring-1 ring-primary/40 bg-primary/5' : '',
-            ]"
-            :title="isAdmin ? '在调试面板查看该消息的 Agent 步骤' : undefined"
+          <div
+            class="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2"
           >
-            <span v-if="isStreaming" class="shrink-0">
-              <svg class="animate-spin text-primary" xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+            <span class="hidden text-[11px] text-muted-foreground/65 sm:inline">
+              Enter 提交 · Shift+Enter 换行 · Esc 取消
             </span>
-            <span v-else class="shrink-0 text-green-500">✓</span>
-            <span class="text-muted-foreground truncate">{{ agentStatusText }}</span>
-            <span v-if="message.steps.length > 0" class="ml-auto shrink-0 text-[10px] text-muted-foreground/50">{{ message.steps.length }} 步</span>
-            <span v-if="isAdmin" class="shrink-0 inline-flex items-center gap-0.5 text-[10px] text-muted-foreground/60">
-              <template v-if="followed">
-                <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="text-primary"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>查看中
-              </template>
-              <template v-else>
-                <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>查看
-              </template>
-            </span>
-          </button>
-        </div>
-
-        <!-- Model reasoning / thinking (collapsible) -->
-        <div v-if="!isUser && message.reasoning" class="mb-2">
-          <details class="bg-muted/40 rounded-lg p-2">
-            <summary class="text-[11px] font-mono text-muted-foreground cursor-pointer hover:text-foreground select-none">
-              <span class="flex items-center gap-1.5">
-                <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
-                模型思考过程
-              </span>
-            </summary>
-            <div class="mt-1.5 text-[11px] text-muted-foreground leading-relaxed whitespace-pre-wrap">{{ message.reasoning }}</div>
-          </details>
-        </div>
-
-        <!-- User message text (markdown) -->
-        <div v-if="!editing && isUser" class="markdown-content text-sm leading-relaxed max-w-none w-fit" v-html="renderedContent" />
-
-        <!-- Assistant message text (markdown) -->
-        <div v-if="!editing && !isUser" class="markdown-content text-sm leading-relaxed max-w-none w-fit" v-html="renderedContent" />
-
-        <div v-if="message.sources && message.sources.length > 0 && !isStreaming" class="mt-3 pt-3 border-t border-border/50">
-          <p class="text-xs font-medium text-muted-foreground mb-2">📎 来源:</p>
-          <div class="flex flex-wrap gap-2">
-            <span v-for="(source, i) in message.sources" :key="i" class="text-xs bg-muted px-2 py-1 rounded-md text-muted-foreground">{{ source.source }}</span>
+            <div class="ml-auto flex items-center gap-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                class="h-7 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+                @click="cancelEdit"
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                size="xs"
+                class="h-7 rounded-lg px-3 text-xs"
+                :disabled="!editText.trim()"
+                @click="submitEdit"
+              >
+                <ArrowUp class="size-3.5" />
+                重新提问
+              </Button>
+            </div>
           </div>
         </div>
 
+        <div v-else class="whitespace-pre-wrap break-words">
+          <template v-for="(part, i) in userTextParts" :key="i">
+            <mark v-if="part.match" class="rounded-xs bg-primary/25 px-0.5 text-foreground">
+              {{ part.text }}
+            </mark>
+            <template v-else>{{ part.text }}</template>
+          </template>
+        </div>
       </div>
 
-      <p class="text-[10px] text-muted-foreground/60 px-1" :class="isUser ? 'text-right' : 'text-left'">
-        {{ new Date(message.timestamp).toLocaleTimeString() }}
-      </p>
+      <!-- User footer actions (hover-revealed on desktop) -->
+      <div
+        v-if="!editing && !props.isStreaming && props.message.content"
+        class="mt-1.5 flex items-center gap-1 opacity-100 transition-opacity sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
+      >
+        <span class="mr-1 text-[11px] tabular-nums text-muted-foreground/60">{{ timeLabel }}</span>
 
-        <!-- Action buttons (below time) -->
-      <div v-if="!isStreaming && message.content && !selectMode" class="flex items-center gap-1 px-1 opacity-0 group-hover:opacity-100 transition-opacity">
-        <button v-if="!isUser && isLastMsg" @click="handleRetry" class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors" title="重新生成">
-          <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
-          重新生成
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class="size-7 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+              aria-label="编辑问题"
+              @click="startEdit"
+            >
+              <Pencil class="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">编辑问题</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class="size-7 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+              aria-label="复制"
+              @click="copyContent"
+            >
+              <Check v-if="copied" class="size-3.5 text-green-600 dark:text-green-400" />
+              <Copy v-else class="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{{ copied ? '已复制' : '复制' }}</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class="size-7 rounded-lg text-muted-foreground hover:bg-muted hover:text-destructive"
+              aria-label="删除"
+              @click="emit('deleteMsg', props.message.id)"
+            >
+              <Trash2 class="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">删除</TooltipContent>
+        </Tooltip>
+      </div>
+    </template>
+
+    <!-- Assistant message (borderless full-width editorial prose) -->
+    <div v-else class="w-full text-foreground">
+      <!-- Streaming initial indicator -->
+      <div
+        v-if="props.isStreaming && !props.message.content && !props.message.steps?.length"
+        class="flex items-center gap-2 py-2 text-sm text-muted-foreground"
+      >
+        <div class="flex gap-1.5">
+          <span class="size-2 rounded-full bg-muted-foreground/45 animate-pulse-dot" />
+          <span
+            class="size-2 rounded-full bg-muted-foreground/45 animate-pulse-dot"
+            style="animation-delay: 0.2s"
+          />
+          <span
+            class="size-2 rounded-full bg-muted-foreground/45 animate-pulse-dot"
+            style="animation-delay: 0.4s"
+          />
+        </div>
+      </div>
+
+      <!-- Minimalist Agent status disclosure -->
+      <template v-if="props.message.steps && props.message.steps.length > 0">
+        <button
+          v-if="isAdmin"
+          type="button"
+          class="mb-2 -ml-2 inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium transition-colors"
+          :class="
+            props.followed
+              ? 'bg-primary/10 text-primary'
+              : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+          "
+          title="在调试面板查看该消息的 Agent 步骤"
+          @click="emit('viewSteps', props.message.id)"
+        >
+          <Loader2 v-if="props.isStreaming" class="size-3.5 shrink-0 animate-spin text-primary" />
+          <Sparkles v-else class="size-3.5 shrink-0" />
+          <span>{{ agentStatusText }}</span>
+          <span class="tabular-nums text-muted-foreground/65">
+            · {{ props.message.steps.length }} 步
+          </span>
+          <ChevronRight class="size-3.5 opacity-60" />
         </button>
-        <button @click="copyContent" class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-foreground hover:bg-muted/50 transition-colors" title="复制">
-          <svg v-if="!copied" xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          <svg v-else xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-green-500"><polyline points="20 6 9 17 4 12"/></svg>
-          {{ copied ? '已复制' : '复制' }}
-        </button>
-        <button @click="emit('deleteMsg', message.id)" class="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors" title="删除">
-          <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
-          删除
-        </button>
+
+        <div v-else class="mb-2 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+          <Loader2 v-if="props.isStreaming" class="size-3.5 shrink-0 animate-spin text-primary" />
+          <Sparkles v-else class="size-3.5 shrink-0" />
+          <span>{{ agentStatusText }}</span>
+          <span class="tabular-nums text-muted-foreground/65">
+            · {{ props.message.steps.length }} 步
+          </span>
+        </div>
+      </template>
+
+      <!-- Minimalist reasoning disclosure -->
+      <Collapsible v-if="props.message.reasoning" v-model:open="reasoningOpen" class="mb-2.5">
+        <CollapsibleTrigger
+          class="-ml-2 inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+        >
+          <span>模型思考过程</span>
+          <ChevronRight
+            class="size-3.5 transition-transform duration-200"
+            :class="reasoningOpen ? 'rotate-90' : ''"
+          />
+        </CollapsibleTrigger>
+        <CollapsibleContent
+          class="mt-1.5 mb-2 border-l-2 border-border/80 pl-3.5 text-xs leading-relaxed text-muted-foreground whitespace-pre-wrap"
+        >
+          {{ props.message.reasoning }}
+        </CollapsibleContent>
+      </Collapsible>
+
+      <!-- Sanitized highlighted markdown assistant message -->
+      <div
+        v-if="props.message.content"
+        class="markdown-content break-words text-[15px] leading-[1.75] text-foreground/95"
+        v-html="renderedAssistantHtml"
+        @click="onMarkdownClick"
+      />
+
+      <!-- Compact citation pills -->
+      <div
+        v-if="props.message.sources && props.message.sources.length > 0 && !props.isStreaming"
+        class="mt-4 flex flex-wrap items-center gap-1.5"
+      >
+        <span class="inline-flex items-center gap-1 text-xs text-muted-foreground/75">
+          <Paperclip class="size-3" />
+          来源
+        </span>
+        <span
+          v-for="(source, i) in props.message.sources"
+          :key="i"
+          class="inline-flex items-center rounded-full bg-muted/75 px-2.5 py-0.5 text-xs text-muted-foreground dark:bg-muted/50"
+        >
+          {{ source.source }}
+        </span>
+      </div>
+
+      <!-- Minimalist icon action bar below AI reply -->
+      <div
+        v-if="!props.isStreaming && (props.message.content || props.message.status === 'stopped')"
+        class="mt-2.5 -ml-1.5 flex items-center gap-0.5 transition-opacity"
+        :class="
+          props.isLastMsg
+            ? 'opacity-100'
+            : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+        "
+      >
+        <Tooltip v-if="props.message.content">
+          <TooltipTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class="size-7 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+              aria-label="复制"
+              @click="copyContent"
+            >
+              <Check v-if="copied" class="size-3.5 text-green-600 dark:text-green-400" />
+              <Copy v-else class="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">{{ copied ? '已复制' : '复制' }}</TooltipContent>
+        </Tooltip>
+
+        <Tooltip v-if="props.isLastMsg">
+          <TooltipTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class="size-7 rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+              aria-label="重新生成"
+              @click="emit('retry', props.message.id)"
+            >
+              <RotateCcw class="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">重新生成</TooltipContent>
+        </Tooltip>
+
+        <Tooltip>
+          <TooltipTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              class="size-7 rounded-lg text-muted-foreground hover:bg-muted hover:text-destructive"
+              aria-label="删除"
+              @click="emit('deleteMsg', props.message.id)"
+            >
+              <Trash2 class="size-3.5" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">删除</TooltipContent>
+        </Tooltip>
+
+        <span
+          v-if="props.message.status === 'stopped'"
+          class="ml-1 rounded-full bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+        >
+          已停止
+        </span>
+
+        <span
+          class="ml-1.5 text-[11px] tabular-nums text-muted-foreground/55 opacity-0 transition-opacity group-hover:opacity-100"
+        >
+          {{ timeLabel }}
+        </span>
       </div>
     </div>
   </div>

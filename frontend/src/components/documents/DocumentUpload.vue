@@ -1,135 +1,242 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { computed, ref, useTemplateRef } from 'vue'
+import { toast } from 'vue-sonner'
+import { AlertTriangle, CheckCircle2, Loader2, ShieldAlert, Upload } from '@lucide/vue'
 import { uploadDocument, uploadDocumentsBulk } from '@/api/documents'
 import { useAuthStore } from '@/stores/auth'
-const auth = useAuthStore()
+import { Progress } from '@/components/ui/progress'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 
-const props = withDefaults(defineProps<{ disabled?: boolean; disabledReason?: string }>(), { disabled: false, disabledReason: '' })
+interface Props {
+  disabled?: boolean
+  disabledReason?: string
+}
+
+const props = withDefaults(defineProps<Props>(), {
+  disabled: false,
+  disabledReason: '',
+})
 
 const emit = defineEmits<{
   uploaded: []
 }>()
 
-const isDragging = ref(false)
-const isUploading = ref(false)
-const error = ref('')
-const progress = ref('')
-const fileInput = ref<HTMLInputElement | null>(null)
-
+const auth = useAuthStore()
 const ACCEPTED_TYPES = '.txt,.md,.pdf,.docx,.csv'
+const ACCEPTED_EXTS = new Set(['.txt', '.md', '.pdf', '.docx', '.csv'])
 const MAX_SIZE = 500 * 1024 * 1024
 
-async function onDragOver(e: DragEvent) { if (!props.disabled) { e.preventDefault(); isDragging.value = true } }
-function onDragLeave() { isDragging.value = false }
+const dragDepth = ref(0)
+const isDragging = computed(() => dragDepth.value > 0)
+const isUploading = ref(false)
+const uploadPercent = ref(0)
+const error = ref('')
+const progressText = ref('')
+const lastSummary = ref<{ success: number; failed: number; details: string[] } | null>(null)
+const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
+
+function onDragEnter(e: DragEvent) {
+  if (props.disabled) return
+  e.preventDefault()
+  dragDepth.value++
+}
+
+function onDragOver(e: DragEvent) {
+  if (props.disabled) return
+  e.preventDefault()
+}
+
+function onDragLeave() {
+  if (dragDepth.value > 0) dragDepth.value--
+}
 
 async function onDrop(e: DragEvent) {
   e.preventDefault()
-  isDragging.value = false
+  dragDepth.value = 0
   if (props.disabled) return
   const files = e.dataTransfer?.files
-  if (files?.length) await handleFiles(Array.from(files))
+  if (files?.length) {
+    await handleFiles(Array.from(files))
+  }
 }
 
 async function onFileSelect(e: Event) {
   const input = e.target as HTMLInputElement
-  if (input.files?.length) {
-    await handleFiles(Array.from(input.files))
-    input.value = ''
+  const files = input.files ? Array.from(input.files) : []
+  input.value = ''
+  if (files.length) {
+    await handleFiles(files)
   }
 }
 
-function validateFiles(files: File[]): File[] {
+function validateFiles(files: File[]): { valid: File[]; rejected: string[] } {
   const valid: File[] = []
+  const rejected: string[] = []
   for (const f of files) {
-    const ext = '.' + f.name.split('.').pop()?.toLowerCase()
-    if (!ACCEPTED_TYPES.includes(ext)) {
-      error.value = `不支持的类型: ${ext}`
+    const dotIdx = f.name.lastIndexOf('.')
+    const ext = dotIdx >= 0 ? f.name.slice(dotIdx).toLowerCase() : ''
+    if (!ACCEPTED_EXTS.has(ext)) {
+      rejected.push(`${f.name}（不支持的格式: ${ext || '无扩展名'}）`)
       continue
     }
     if (f.size > MAX_SIZE) {
-      error.value = `文件过大: ${f.name} (>500MB)`
+      rejected.push(`${f.name}（超过 500MB 上限）`)
       continue
     }
     valid.push(f)
   }
-  return valid
+  return { valid, rejected }
 }
 
 async function handleFiles(files: File[]) {
   if (props.disabled) {
-    error.value = props.disabledReason || '当前无法处理文档'
+    error.value = props.disabledReason || '当前无法上传文档'
     return
   }
+
   error.value = ''
-  const valid = validateFiles(files)
+  lastSummary.value = null
+
+  const { valid, rejected } = validateFiles(files)
+  if (rejected.length > 0) {
+    error.value = `以下文件已跳过：${rejected.join('；')}`
+  }
   if (valid.length === 0) return
 
   isUploading.value = true
-  let ok = 0, fail = 0
+  uploadPercent.value = 0
+  let ok = 0
+  let fail = 0
+  const failedDetails: string[] = []
 
-  if (valid.length === 1) {
-    progress.value = '正在上传并处理...'
-    try {
-      const r = await uploadDocument(valid[0])
-        if (r.status === 'success') { ok++ } else { fail++ }
-      if (r.status !== 'success') { error.value = r.message }
-    } catch (err: any) { error.value = err.message || '上传失败'; fail++ }
-  } else {
-    progress.value = `正在上传 ${valid.length} 个文件...`
-    try {
-      const r = await uploadDocumentsBulk(valid)
-      ok = r.success; fail = r.failed
-      progress.value = `完成: ${ok} 成功, ${fail} 失败`
-    } catch (err: any) { error.value = err.message || '批量上传失败'; fail = valid.length }
+  try {
+    if (valid.length === 1) {
+      progressText.value = `正在上传 ${valid[0].name}...`
+      const r = await uploadDocument(valid[0], (pct) => {
+        uploadPercent.value = pct
+      })
+      if (r.status === 'success') {
+        ok = 1
+        toast.success(`已上传「${r.filename}」`)
+      } else {
+        fail = 1
+        failedDetails.push(`${r.filename}: ${r.message}`)
+        toast.error(`上传失败：${r.message}`)
+      }
+    } else {
+      progressText.value = `正在上传 ${valid.length} 个文件...`
+      const r = await uploadDocumentsBulk(valid, (pct) => {
+        uploadPercent.value = pct
+      })
+      ok = r.success
+      fail = r.failed
+      for (const item of r.results || []) {
+        if (item.status !== 'success') {
+          failedDetails.push(`${item.filename}: ${item.message}`)
+        }
+      }
+      if (fail === 0) {
+        toast.success(`批量上传完成：${ok} 个成功`)
+      } else {
+        toast.warning(`批量上传完成：${ok} 个成功，${fail} 个失败`)
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '上传失败'
+    fail = valid.length
+    error.value = msg
+    toast.error(msg)
+  } finally {
+    isUploading.value = false
+    progressText.value = ''
+    uploadPercent.value = 0
   }
 
-  isUploading.value = false
-  progress.value = ''
-  if (ok > 0) emit('uploaded')
+  if (valid.length > 1 || fail > 0) {
+    lastSummary.value = { success: ok, failed: fail, details: failedDetails }
+  }
+  if (ok > 0) {
+    emit('uploaded')
+  }
 }
 </script>
 
 <template>
-  <div>
-    <div v-if="auth.hasPermission('documents.upload')"
+  <div class="space-y-3">
+    <div
+      v-if="auth.hasPermission('documents.upload')"
+      role="button"
+      tabindex="0"
+      class="rounded-xl border-2 border-dashed p-8 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      :class="
+        props.disabled
+          ? 'cursor-not-allowed border-amber-500/40 bg-amber-500/5 opacity-80'
+          : isDragging
+            ? 'cursor-pointer border-primary bg-primary/5'
+            : 'cursor-pointer border-border hover:border-primary/50 hover:bg-muted/30'
+      "
+      @dragenter="onDragEnter"
       @dragover="onDragOver"
       @dragleave="onDragLeave"
       @drop="onDrop"
-      class="border-2 border-dashed rounded-xl p-8 text-center transition-colors"
-      :class="[
-        props.disabled ? 'border-amber-500/40 bg-amber-500/5 cursor-not-allowed opacity-70'
-        : isDragging ? 'border-primary bg-primary/5 cursor-pointer' : 'border-border hover:border-primary/50 hover:bg-muted/30 cursor-pointer',
-      ]"
-      @click="props.disabled ? undefined : fileInput?.click()"
+      @click="!props.disabled && !isUploading && fileInput?.click()"
+      @keydown.enter="!props.disabled && !isUploading && fileInput?.click()"
     >
-      <input ref="fileInput" type="file" :accept="ACCEPTED_TYPES" multiple class="hidden" @change="onFileSelect" />
+      <input
+        ref="fileInput"
+        type="file"
+        :accept="ACCEPTED_TYPES"
+        multiple
+        class="hidden"
+        @change="onFileSelect"
+      />
 
-      <div v-if="isUploading" class="flex flex-col items-center gap-2">
-        <div class="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-        <p class="text-sm text-muted-foreground">{{ progress || '正在上传并处理...' }}</p>
+      <div v-if="isUploading" class="mx-auto flex max-w-sm flex-col items-center gap-3">
+        <Loader2 class="size-7 animate-spin text-primary" />
+        <p class="text-sm text-muted-foreground">{{ progressText || '正在上传并处理...' }}</p>
+        <Progress :model-value="uploadPercent" class="h-2 w-full" />
+        <p class="text-xs tabular-nums text-muted-foreground/70">{{ uploadPercent }}%</p>
       </div>
 
       <div v-else-if="props.disabled" class="flex flex-col items-center gap-2">
-        <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="text-amber-600 dark:text-amber-400"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
-        <p class="text-sm font-medium text-amber-700 dark:text-amber-400">嵌入模型未就绪，暂不能上传文档</p>
-        <p class="text-xs text-muted-foreground">{{ props.disabledReason || '请先完成嵌入模型配置' }}</p>
+        <AlertTriangle class="size-8 text-amber-600 dark:text-amber-400" />
+        <p class="text-sm font-medium text-amber-700 dark:text-amber-400">
+          嵌入模型未就绪，暂不能上传文档
+        </p>
+        <p class="text-xs text-muted-foreground">
+          {{ props.disabledReason || '请先前往 智能体配置 → 向量嵌入 完成配置' }}
+        </p>
       </div>
 
       <div v-else class="flex flex-col items-center gap-2">
-        <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="text-muted-foreground">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-          <polyline points="17 8 12 3 7 8" />
-          <line x1="12" x2="12" y1="3" y2="15" />
-        </svg>
+        <Upload class="size-8 text-muted-foreground" />
         <p class="text-sm font-medium">拖拽文件到此处，或点击上传</p>
-        <p class="text-xs text-muted-foreground">PDF、DOCX、TXT、MD、CSV（支持多文件，单文件最大 500MB）</p>
+        <p class="text-xs text-muted-foreground">
+          支持 PDF、DOCX、TXT、MD、CSV（多文件上传，单文件最大 500MB）
+        </p>
       </div>
     </div>
 
-    <p v-if="error" class="mt-2 text-sm text-destructive">{{ error }}</p>
-    <div v-else-if="!auth.hasPermission('documents.upload')" class="rounded-xl border-2 border-dashed border-border p-8 text-center">
-      <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="mx-auto mb-2 text-muted-foreground/40"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-      <p class="text-sm text-muted-foreground">没有上传权限</p>
+    <div v-else class="rounded-xl border-2 border-dashed border-border p-8 text-center">
+      <ShieldAlert class="mx-auto mb-2 size-6 text-muted-foreground/50" />
+      <p class="text-sm text-muted-foreground">没有文档上传权限</p>
     </div>
+
+    <Alert v-if="error" variant="destructive">
+      <AlertTriangle class="size-4" />
+      <AlertTitle>上传提示</AlertTitle>
+      <AlertDescription class="text-xs">{{ error }}</AlertDescription>
+    </Alert>
+
+    <Alert v-if="lastSummary" :variant="lastSummary.failed > 0 ? 'destructive' : 'default'">
+      <CheckCircle2 v-if="lastSummary.failed === 0" class="size-4 text-green-600" />
+      <AlertTriangle v-else class="size-4" />
+      <AlertTitle class="text-xs font-semibold">
+        上传结果：{{ lastSummary.success }} 个成功，{{ lastSummary.failed }} 个失败
+      </AlertTitle>
+      <AlertDescription v-if="lastSummary.details.length > 0" class="mt-1 space-y-0.5 text-xs">
+        <p v-for="(d, i) in lastSummary.details" :key="i">{{ d }}</p>
+      </AlertDescription>
+    </Alert>
   </div>
 </template>

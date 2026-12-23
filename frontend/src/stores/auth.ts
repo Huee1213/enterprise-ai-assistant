@@ -2,24 +2,13 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import apiClient from '@/api/client'
 import router from '@/router'
+import type { UserInfo } from '@/types'
 
-export interface User {
-  id: string
-  username: string
-  role: string
-  display_name: string
-  created_at: string
-  employee_id?: string | null
-  avatar_url?: string
-  phone?: string
-  is_online?: boolean
-  is_super_admin?: boolean
-  permissions?: string[]
-}
+export type User = UserInfo
 
 export const useAuthStore = defineStore('auth', () => {
   const token = ref(localStorage.getItem('token') || '')
-  const user = ref<User | null>(null)
+  const user = ref<UserInfo | null>(null)
   const showLogoutOverlay = ref(false)
 
   const isLoggedIn = computed(() => !!token.value && !!user.value)
@@ -33,27 +22,35 @@ export const useAuthStore = defineStore('auth', () => {
 
   function hasAnyPermission(perms: string[]) {
     if (isSuperAdmin.value) return true
-    return perms.some(p => permissions.value.includes(p))
+    return perms.some((p) => permissions.value.includes(p))
   }
 
   function hasGroupPermission(group: string) {
-    // e.g. group="documents" matches any "documents.*" permission
     if (isSuperAdmin.value) return true
-    return permissions.value.some(p => p.startsWith(`${group}.`))
+    return permissions.value.some((p) => p.startsWith(`${group}.`))
   }
 
-  function setAuth(t: string, u: User) {
+  const hasAnyAdminAccess = computed(
+    () =>
+      isSuperAdmin.value ||
+      hasPermission('dashboard.view') ||
+      hasPermission('agent.config') ||
+      hasGroupPermission('documents') ||
+      hasGroupPermission('users'),
+  )
+
+  function setAuth(t: string, u: UserInfo) {
     token.value = t
     user.value = u
     localStorage.setItem('token', t)
-    apiClient.defaults.headers.common['Authorization'] = `Bearer ${t}`
+    apiClient.defaults.headers.common.Authorization = `Bearer ${t}`
   }
 
   function clearAuth() {
     token.value = ''
     user.value = null
     localStorage.removeItem('token')
-    delete apiClient.defaults.headers.common['Authorization']
+    delete apiClient.defaults.headers.common.Authorization
   }
 
   async function login(username: string, password: string) {
@@ -74,31 +71,31 @@ export const useAuthStore = defineStore('auth', () => {
     return data
   }
 
-  let _fetchPromise: Promise<void> | null = null
+  let fetchPromise: Promise<void> | null = null
 
   async function fetchMe() {
     if (!token.value) return
-    if (_fetchPromise) return _fetchPromise
-    _fetchPromise = (async () => {
+    if (fetchPromise) return fetchPromise
+    fetchPromise = (async () => {
       try {
-        const { data } = await apiClient.get('/auth/me')
+        const { data } = await apiClient.get<UserInfo>('/auth/me')
         user.value = data
       } catch {
         clearAuth()
+      } finally {
+        fetchPromise = null
       }
     })()
-    await _fetchPromise
-    _fetchPromise = null
+    return fetchPromise
   }
 
-  async function updateProfile(updates: Partial<User>) {
-    const { data } = await apiClient.put(`/auth/users/${user.value!.id}`, updates)
-    if (user.value) Object.assign(user.value, updates)
-    return data
-  }
-
-  async function updateSelfProfile(updates: { display_name?: string; password?: string; avatar_url?: string; phone?: string }) {
-    const { data } = await apiClient.put('/auth/profile', updates)
+  async function updateSelfProfile(updates: {
+    display_name?: string
+    password?: string
+    avatar_url?: string
+    phone?: string
+  }) {
+    const { data } = await apiClient.put<UserInfo>('/auth/profile', updates)
     user.value = data
     return data
   }
@@ -106,35 +103,61 @@ export const useAuthStore = defineStore('auth', () => {
   async function uploadAvatar(file: File) {
     const form = new FormData()
     form.append('file', file)
-    const { data } = await apiClient.post('/auth/avatar', form, {
+    const { data } = await apiClient.post<{ url: string; status: string }>('/auth/avatar', form, {
       headers: { 'Content-Type': 'multipart/form-data' },
     })
-    if (data.url && user.value) user.value.avatar_url = data.url
+    if (data.url && user.value) {
+      user.value = { ...user.value, avatar_url: data.url }
+    }
     return data
   }
 
   async function logout() {
     showLogoutOverlay.value = true
-    await new Promise(r => setTimeout(r, 400))
-    try { await apiClient.post('/auth/logout') } catch {}
-    const { useChatStore } = await import('@/stores/chat')
-    useChatStore().resetConversations()
-    clearAuth()
-    await router.push('/login')
-    showLogoutOverlay.value = false
+    try {
+      const { useChatStore } = await import('@/stores/chat')
+      const chatStore = useChatStore()
+      chatStore.stopStreaming()
+      try {
+        await apiClient.post('/auth/logout')
+      } catch {
+        // ignore logout API failure
+      }
+      chatStore.resetConversations()
+    } finally {
+      clearAuth()
+      await router.replace('/login')
+      showLogoutOverlay.value = false
+    }
   }
 
   async function init() {
     if (token.value) {
-      apiClient.defaults.headers.common['Authorization'] = `Bearer ${token.value}`
+      apiClient.defaults.headers.common.Authorization = `Bearer ${token.value}`
       await fetchMe()
     }
   }
 
   return {
-    token, user, isLoggedIn, isAdmin, isSuperAdmin, permissions,
-    hasPermission, hasAnyPermission, hasGroupPermission,
-    showLogoutOverlay, login, forceLogin, register, logout, fetchMe, init, clearAuth, updateProfile,
-    updateSelfProfile, uploadAvatar,
+    token,
+    user,
+    isLoggedIn,
+    isAdmin,
+    isSuperAdmin,
+    permissions,
+    hasAnyAdminAccess,
+    hasPermission,
+    hasAnyPermission,
+    hasGroupPermission,
+    showLogoutOverlay,
+    login,
+    forceLogin,
+    register,
+    logout,
+    fetchMe,
+    init,
+    clearAuth,
+    updateSelfProfile,
+    uploadAvatar,
   }
 })

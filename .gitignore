@@ -10,6 +10,8 @@ venv/
 # Node
 node_modules/
 frontend/dist/
+frontend/coverage/
+frontend/.vitest/
 
 # Environment
 .env

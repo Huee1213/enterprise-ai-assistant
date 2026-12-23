@@ -21,5 +21,5 @@ export function isExternalImageUrl(url: string): boolean {
 
 /** Value to prefill the "online URL" field: never expose internal paths. */
 export function avatarUrlInputValue(url?: string | null): string {
-  return isUploadedAvatar(url) ? '' : (url || '')
+  return isUploadedAvatar(url) ? '' : url || ''
 }
