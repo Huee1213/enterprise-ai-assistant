@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { Activity, ChevronLeft, ChevronRight, RefreshCw, ShieldCheck } from '@lucide/vue'
 import { fetchAuditLogs, fetchUsageLogs } from '@/api/audit'
@@ -28,7 +29,8 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-const activeTab = ref<'logs' | 'usage'>('logs')
+const route = useRoute()
+const activeTab = ref<'logs' | 'usage'>(route.query.tab === 'usage' ? 'usage' : 'logs')
 const tabTransition = useTabDirection(activeTab, ['logs', 'usage'] as const)
 const pageSize = 20
 
@@ -136,8 +138,21 @@ watch(activeTab, (tab) => {
   if (tab === 'usage' && usageItems.value.length === 0) void loadUsageLogs()
 })
 
+watch(
+  () => route.query.tab,
+  (tab) => {
+    if (tab === 'usage' || tab === 'logs') {
+      activeTab.value = tab
+    }
+  },
+)
+
 onMounted(() => {
-  void loadAuditLogs()
+  if (activeTab.value === 'usage') {
+    void loadUsageLogs()
+  } else {
+    void loadAuditLogs()
+  }
 })
 </script>
 
