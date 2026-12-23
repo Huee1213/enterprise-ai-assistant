@@ -399,7 +399,7 @@ async function executeClearAll() {
               class="h-8 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
               @click="
                 confirmDeleteItem = {
-                  endpoint: `/auth/users/${props.user.id}/facts/bulk-delete`,
+                  endpoint: `/users/${props.user.id}/facts/bulk-delete`,
                   label: '所有记忆事实',
                 }
               "
@@ -413,7 +413,7 @@ async function executeClearAll() {
               class="h-8 border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
               @click="
                 confirmDeleteItem = {
-                  endpoint: `/auth/users/${props.user.id}/summaries/bulk-delete`,
+                  endpoint: `/users/${props.user.id}/summaries/bulk-delete`,
                   label: '所有摘要',
                 }
               "
@@ -580,7 +580,7 @@ async function executeClearAll() {
                             class="text-muted-foreground hover:text-destructive"
                             @click="
                               confirmDeleteItem = {
-                                endpoint: `/auth/users/${props.user.id}/messages/${msg.id}`,
+                                endpoint: `/users/${props.user.id}/messages/${msg.id}`,
                                 label: '该条消息',
                               }
                             "
@@ -641,7 +641,7 @@ async function executeClearAll() {
                           class="text-muted-foreground hover:text-destructive"
                           @click="
                             confirmDeleteItem = {
-                              endpoint: `/auth/users/${props.user.id}/facts/${fact.id}`,
+                              endpoint: `/users/${props.user.id}/facts/${fact.id}`,
                               label: '该记忆事实',
                             }
                           "
@@ -728,7 +728,7 @@ async function executeClearAll() {
                               class="text-muted-foreground hover:text-destructive"
                               @click="
                                 confirmDeleteItem = {
-                                  endpoint: `/auth/users/${props.user.id}/summaries/${sum.id}`,
+                                  endpoint: `/users/${props.user.id}/summaries/${sum.id}`,
                                   label: '该条摘要',
                                 }
                               "

@@ -10,6 +10,7 @@ type StreamCallbacks = {
 }
 
 let activeCallbacks: StreamCallbacks | null = null
+let resumeCallbacks: StreamCallbacks | null = null
 
 vi.mock('@/api/chat', () => ({
   createChatStream: (
@@ -21,6 +22,21 @@ vi.mock('@/api/chat', () => ({
   ) => {
     const controller = new AbortController()
     activeCallbacks = { onEvent, onError, onComplete, onAbort }
+    controller.signal.addEventListener('abort', () => {
+      onAbort?.()
+    })
+    return controller
+  },
+  resumeChatStream: (
+    _convId: string,
+    _payload: unknown,
+    onEvent: (ev: SSEEvent) => void,
+    onError: (err: Error) => void,
+    onComplete: () => void,
+    onAbort?: () => void,
+  ) => {
+    const controller = new AbortController()
+    resumeCallbacks = { onEvent, onError, onComplete, onAbort }
     controller.signal.addEventListener('abort', () => {
       onAbort?.()
     })
@@ -41,6 +57,7 @@ describe('chat store streaming isolation', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     activeCallbacks = null
+    resumeCallbacks = null
   })
 
   it('keeps streaming tokens isolated to the originating conversation after switching', async () => {
@@ -92,5 +109,40 @@ describe('chat store streaming isolation', () => {
     expect(chat.isStreaming).toBe(false)
     expect(conv.messages[conv.messages.length - 1].status).toBe('stopped')
     expect(conv.messages[conv.messages.length - 1].content).toBe('已停止生成')
+  })
+
+  it('captures HITL approval_required, resumes execution, and records usage', async () => {
+    const chat = useChatStore()
+    const convId = chat.createConversation(true)
+    const streamPromise = chat.sendMessage('执行敏感操作', true)
+
+    activeCallbacks?.onEvent({
+      event: 'approval_required',
+      data: {
+        interrupt_id: 'intr-1',
+        tools: [{ id: 'tc-1', name: 'delete_record', args: { id: 42 }, server_name: 'erp' }],
+      },
+    })
+    activeCallbacks?.onEvent({ event: 'done', data: convId })
+    await streamPromise
+
+    const conv = chat.conversations.find((c) => c.id === convId)!
+    const assistantMsg = conv.messages[conv.messages.length - 1]
+    expect(assistantMsg.pendingApproval?.interrupt_id).toBe('intr-1')
+
+    const resumePromise = chat.resumeApproval(assistantMsg.id, true)
+    resumeCallbacks?.onEvent({ event: 'token', data: '已批准并完成执行' })
+    resumeCallbacks?.onEvent({
+      event: 'usage',
+      data: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30, latency_ms: 500 },
+    })
+    resumeCallbacks?.onEvent({ event: 'done', data: convId })
+    await resumePromise
+
+    const updated = conv.messages[conv.messages.length - 1]
+    expect(updated.pendingApproval).toBeNull()
+    expect(updated.content).toBe('已批准并完成执行')
+    expect(updated.usage?.total_tokens).toBe(30)
+    expect(updated.status).toBe('done')
   })
 })

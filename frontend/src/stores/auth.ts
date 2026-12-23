@@ -1,13 +1,29 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import apiClient from '@/api/client'
+import apiClient, { clearStoredTokens, getStoredToken, setStoredTokens } from '@/api/client'
 import router from '@/router'
 import type { UserInfo } from '@/types'
 
 export type User = UserInfo
 
+const PERMISSION_ALIASES: Record<string, string[]> = {
+  'documents.view': ['knowledge.view'],
+  'knowledge.view': ['documents.view'],
+  'documents.upload': ['knowledge.upload'],
+  'knowledge.upload': ['documents.upload'],
+  'documents.delete': ['knowledge.delete'],
+  'knowledge.delete': ['documents.delete'],
+  'documents.download': ['knowledge.download'],
+  'knowledge.download': ['documents.download'],
+}
+
+const GROUP_ALIASES: Record<string, string[]> = {
+  documents: ['knowledge'],
+  knowledge: ['documents'],
+}
+
 export const useAuthStore = defineStore('auth', () => {
-  const token = ref(localStorage.getItem('token') || '')
+  const token = ref(getStoredToken())
   const user = ref<UserInfo | null>(null)
   const showLogoutOverlay = ref(false)
 
@@ -17,17 +33,21 @@ export const useAuthStore = defineStore('auth', () => {
   const permissions = computed(() => user.value?.permissions ?? [])
 
   function hasPermission(perm: string) {
-    return isSuperAdmin.value || permissions.value.includes(perm)
+    if (isSuperAdmin.value) return true
+    if (permissions.value.includes(perm)) return true
+    const aliases = PERMISSION_ALIASES[perm] || []
+    return aliases.some((alias) => permissions.value.includes(alias))
   }
 
   function hasAnyPermission(perms: string[]) {
     if (isSuperAdmin.value) return true
-    return perms.some((p) => permissions.value.includes(p))
+    return perms.some((p) => hasPermission(p))
   }
 
   function hasGroupPermission(group: string) {
     if (isSuperAdmin.value) return true
-    return permissions.value.some((p) => p.startsWith(`${group}.`))
+    const groups = [group, ...(GROUP_ALIASES[group] || [])]
+    return permissions.value.some((p) => groups.some((g) => p.startsWith(`${g}.`)))
   }
 
   const hasAnyAdminAccess = computed(
@@ -35,39 +55,41 @@ export const useAuthStore = defineStore('auth', () => {
       isSuperAdmin.value ||
       hasPermission('dashboard.view') ||
       hasPermission('agent.config') ||
+      hasPermission('mcp.manage') ||
+      hasPermission('audit.view') ||
+      hasGroupPermission('knowledge') ||
       hasGroupPermission('documents') ||
-      hasGroupPermission('users'),
+      hasGroupPermission('users') ||
+      hasGroupPermission('system.admins'),
   )
 
-  function setAuth(t: string, u: UserInfo) {
+  function setAuth(t: string, u: UserInfo, refreshToken?: string) {
     token.value = t
     user.value = u
-    localStorage.setItem('token', t)
-    apiClient.defaults.headers.common.Authorization = `Bearer ${t}`
+    setStoredTokens(t, refreshToken)
   }
 
   function clearAuth() {
     token.value = ''
     user.value = null
-    localStorage.removeItem('token')
-    delete apiClient.defaults.headers.common.Authorization
+    clearStoredTokens()
   }
 
   async function login(username: string, password: string) {
     const { data } = await apiClient.post('/auth/login', { username, password })
-    setAuth(data.access_token, data.user)
+    setAuth(data.access_token, data.user, data.refresh_token)
     return data
   }
 
   async function forceLogin(username: string, password: string) {
     const { data } = await apiClient.post('/auth/force-login', { username, password })
-    setAuth(data.access_token, data.user)
+    setAuth(data.access_token, data.user, data.refresh_token)
     return data
   }
 
   async function register(username: string, password: string, display_name?: string) {
     const { data } = await apiClient.post('/auth/register', { username, password, display_name })
-    setAuth(data.access_token, data.user)
+    setAuth(data.access_token, data.user, data.refresh_token)
     return data
   }
 

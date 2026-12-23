@@ -9,13 +9,23 @@ import type {
   SSEEvent,
 } from '@/types'
 
+function normalizeChatRequest(request: ChatRequest) {
+  return {
+    message: request.message,
+    conversation_id: request.conversation_id,
+    mode: request.mode ?? (request.use_agent === false ? 'rag' : 'agent'),
+    kb_ids: request.kb_ids ?? [],
+  }
+}
+
 export async function sendChatMessage(request: ChatRequest): Promise<ChatResponse> {
-  const { data } = await apiClient.post<ChatResponse>('/chat/simple', request)
+  const { data } = await apiClient.post<ChatResponse>('/chat/simple', normalizeChatRequest(request))
   return data
 }
 
-export function createChatStream(
-  request: ChatRequest,
+function wireSSEStream(
+  url: string,
+  body: unknown,
   onEvent: (event: SSEEvent) => void,
   onError: (error: Error) => void,
   onComplete: () => void,
@@ -23,7 +33,7 @@ export function createChatStream(
 ): AbortController {
   const controller = new AbortController()
 
-  consumeSSEStream<SSEEvent>('/api/chat/stream', request, {
+  consumeSSEStream<SSEEvent>(url, body, {
     signal: controller.signal,
     onEvent: (parsed) => {
       onEvent({
@@ -48,6 +58,41 @@ export function createChatStream(
     })
 
   return controller
+}
+
+export function createChatStream(
+  request: ChatRequest,
+  onEvent: (event: SSEEvent) => void,
+  onError: (error: Error) => void,
+  onComplete: () => void,
+  onAbort?: () => void,
+): AbortController {
+  return wireSSEStream(
+    '/api/v1/chat/stream',
+    normalizeChatRequest(request),
+    onEvent,
+    onError,
+    onComplete,
+    onAbort,
+  )
+}
+
+export function resumeChatStream(
+  convId: string,
+  payload: { approved: boolean; reason?: string },
+  onEvent: (event: SSEEvent) => void,
+  onError: (error: Error) => void,
+  onComplete: () => void,
+  onAbort?: () => void,
+): AbortController {
+  return wireSSEStream(
+    `/api/v1/chat/conversations/${convId}/resume`,
+    { approved: payload.approved, reason: payload.reason ?? '' },
+    onEvent,
+    onError,
+    onComplete,
+    onAbort,
+  )
 }
 
 export async function generateTitle(message: string): Promise<string> {

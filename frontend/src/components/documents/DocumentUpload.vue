@@ -8,22 +8,32 @@ import { Progress } from '@/components/ui/progress'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 
 interface Props {
+  kbId?: string
   disabled?: boolean
   disabledReason?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
+  kbId: '',
   disabled: false,
   disabledReason: '',
 })
 
 const emit = defineEmits<{
-  uploaded: []
+  uploaded: [docIds: string[]]
 }>()
 
 const auth = useAuthStore()
-const ACCEPTED_TYPES = '.txt,.md,.pdf,.docx,.csv'
-const ACCEPTED_EXTS = new Set(['.txt', '.md', '.pdf', '.docx', '.csv'])
+const ACCEPTED_TYPES = '.txt,.md,.pdf,.docx,.xlsx,.csv,.html,.htm'
+const ACCEPTED_EXTS = new Set(['.txt', '.md', '.pdf', '.docx', '.xlsx', '.csv', '.html', '.htm'])
+const ACCEPTED_STATUSES = new Set([
+  'success',
+  'accepted',
+  'pending',
+  'parsing',
+  'embedding',
+  'ready',
+])
 const MAX_SIZE = 500 * 1024 * 1024
 
 const dragDepth = ref(0)
@@ -35,14 +45,16 @@ const progressText = ref('')
 const lastSummary = ref<{ success: number; failed: number; details: string[] } | null>(null)
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
 
+const effectiveDisabled = computed(() => props.disabled || !props.kbId)
+
 function onDragEnter(e: DragEvent) {
-  if (props.disabled) return
+  if (effectiveDisabled.value) return
   e.preventDefault()
   dragDepth.value++
 }
 
 function onDragOver(e: DragEvent) {
-  if (props.disabled) return
+  if (effectiveDisabled.value) return
   e.preventDefault()
 }
 
@@ -53,7 +65,7 @@ function onDragLeave() {
 async function onDrop(e: DragEvent) {
   e.preventDefault()
   dragDepth.value = 0
-  if (props.disabled) return
+  if (effectiveDisabled.value) return
   const files = e.dataTransfer?.files
   if (files?.length) {
     await handleFiles(Array.from(files))
@@ -89,8 +101,8 @@ function validateFiles(files: File[]): { valid: File[]; rejected: string[] } {
 }
 
 async function handleFiles(files: File[]) {
-  if (props.disabled) {
-    error.value = props.disabledReason || '当前无法上传文档'
+  if (effectiveDisabled.value) {
+    error.value = !props.kbId ? '请先选择目标知识库' : props.disabledReason || '当前无法上传文档'
     return
   }
 
@@ -108,35 +120,47 @@ async function handleFiles(files: File[]) {
   let ok = 0
   let fail = 0
   const failedDetails: string[] = []
+  const uploadedIds: string[] = []
 
   try {
     if (valid.length === 1) {
       progressText.value = `正在上传 ${valid[0].name}...`
-      const r = await uploadDocument(valid[0], (pct) => {
-        uploadPercent.value = pct
-      })
-      if (r.status === 'success') {
+      const r = await uploadDocument(
+        valid[0],
+        (pct) => {
+          uploadPercent.value = pct
+        },
+        props.kbId,
+      )
+      if (ACCEPTED_STATUSES.has(r.status)) {
         ok = 1
-        toast.success(`已上传「${r.filename}」`)
+        if (r.id) uploadedIds.push(r.id)
+        toast.success(`已提交「${r.filename}」，后台正在解析索引`)
       } else {
         fail = 1
-        failedDetails.push(`${r.filename}: ${r.message}`)
-        toast.error(`上传失败：${r.message}`)
+        failedDetails.push(`${r.filename}: ${r.message || r.status}`)
+        toast.error(`上传失败：${r.message || r.status}`)
       }
     } else {
       progressText.value = `正在上传 ${valid.length} 个文件...`
-      const r = await uploadDocumentsBulk(valid, (pct) => {
-        uploadPercent.value = pct
-      })
+      const r = await uploadDocumentsBulk(
+        valid,
+        (pct) => {
+          uploadPercent.value = pct
+        },
+        props.kbId,
+      )
       ok = r.success
       fail = r.failed
       for (const item of r.results || []) {
-        if (item.status !== 'success') {
-          failedDetails.push(`${item.filename}: ${item.message}`)
+        if (ACCEPTED_STATUSES.has(item.status)) {
+          if (item.id) uploadedIds.push(item.id)
+        } else {
+          failedDetails.push(`${item.filename}: ${item.message || item.status}`)
         }
       }
       if (fail === 0) {
-        toast.success(`批量上传完成：${ok} 个成功`)
+        toast.success(`批量上传已受理：${ok} 个文档正在处理`)
       } else {
         toast.warning(`批量上传完成：${ok} 个成功，${fail} 个失败`)
       }
@@ -156,7 +180,7 @@ async function handleFiles(files: File[]) {
     lastSummary.value = { success: ok, failed: fail, details: failedDetails }
   }
   if (ok > 0) {
-    emit('uploaded')
+    emit('uploaded', uploadedIds)
   }
 }
 </script>
@@ -169,7 +193,7 @@ async function handleFiles(files: File[]) {
       tabindex="0"
       class="rounded-xl border-2 border-dashed p-8 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       :class="
-        props.disabled
+        effectiveDisabled
           ? 'cursor-not-allowed border-amber-500/40 bg-amber-500/5 opacity-80'
           : isDragging
             ? 'cursor-pointer border-primary bg-primary/5'
@@ -179,8 +203,8 @@ async function handleFiles(files: File[]) {
       @dragover="onDragOver"
       @dragleave="onDragLeave"
       @drop="onDrop"
-      @click="!props.disabled && !isUploading && fileInput?.click()"
-      @keydown.enter="!props.disabled && !isUploading && fileInput?.click()"
+      @click="!effectiveDisabled && !isUploading && fileInput?.click()"
+      @keydown.enter="!effectiveDisabled && !isUploading && fileInput?.click()"
     >
       <input
         ref="fileInput"
@@ -198,6 +222,12 @@ async function handleFiles(files: File[]) {
         <p class="text-xs tabular-nums text-muted-foreground/70">{{ uploadPercent }}%</p>
       </div>
 
+      <div v-else-if="!props.kbId" class="flex flex-col items-center gap-2">
+        <AlertTriangle class="size-8 text-amber-600 dark:text-amber-400" />
+        <p class="text-sm font-medium text-amber-700 dark:text-amber-400">请先创建或选择知识库</p>
+        <p class="text-xs text-muted-foreground">选择目标知识库后即可拖拽或点击上传文档</p>
+      </div>
+
       <div v-else-if="props.disabled" class="flex flex-col items-center gap-2">
         <AlertTriangle class="size-8 text-amber-600 dark:text-amber-400" />
         <p class="text-sm font-medium text-amber-700 dark:text-amber-400">
@@ -212,7 +242,7 @@ async function handleFiles(files: File[]) {
         <Upload class="size-8 text-muted-foreground" />
         <p class="text-sm font-medium">拖拽文件到此处，或点击上传</p>
         <p class="text-xs text-muted-foreground">
-          支持 PDF、DOCX、TXT、MD、CSV（多文件上传，单文件最大 500MB）
+          支持 PDF、DOCX、XLSX、HTML、TXT、MD、CSV（异步解析与索引，单文件最大 500MB）
         </p>
       </div>
     </div>
@@ -232,7 +262,7 @@ async function handleFiles(files: File[]) {
       <CheckCircle2 v-if="lastSummary.failed === 0" class="size-4 text-green-600" />
       <AlertTriangle v-else class="size-4" />
       <AlertTitle class="text-xs font-semibold">
-        上传结果：{{ lastSummary.success }} 个成功，{{ lastSummary.failed }} 个失败
+        上传结果：{{ lastSummary.success }} 个已受理，{{ lastSummary.failed }} 个失败
       </AlertTitle>
       <AlertDescription v-if="lastSummary.details.length > 0" class="mt-1 space-y-0.5 text-xs">
         <p v-for="(d, i) in lastSummary.details" :key="i">{{ d }}</p>

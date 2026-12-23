@@ -10,23 +10,26 @@ import type {
 
 export async function fetchAgentConfig(): Promise<AgentConfigResponse> {
   const { data } = await apiClient.get<AgentConfigResponse>('/agent/config')
-  return { config: data.config || {}, defaults: data.defaults || {} }
+  return { config: data.config || {}, defaults: data.defaults || {}, sections: data.sections }
 }
 
 export async function updateAgentConfig(config: AgentConfigMap): Promise<void> {
   await apiClient.put('/agent/config', { config })
 }
 
-export async function resetAgentConfig(): Promise<AgentConfigResponse> {
-  const { data } = await apiClient.post<AgentConfigResponse>('/agent/config/reset')
-  return { config: data.config || {}, defaults: data.defaults || {} }
+export async function resetAgentConfig(section?: string): Promise<AgentConfigResponse> {
+  const { data } = await apiClient.post<AgentConfigResponse>(
+    '/agent/config/reset',
+    section ? { section } : {},
+  )
+  return { config: data.config || {}, defaults: data.defaults || {}, sections: data.sections }
 }
 
 export async function fetchRemoteModels(payload: {
   provider: string
   api_key: string
   api_base: string
-  type: 'text' | 'embedding'
+  type?: 'text' | 'embedding'
 }): Promise<ModelItem[]> {
   const { data } = await apiClient.post<{ models?: ModelItem[] }>(
     '/agent/config/fetch-models',
@@ -56,14 +59,18 @@ export async function deleteLocalEmbeddingModel(
 }
 
 export function prepareLocalEmbeddingStream(
-  payload: { model: string; provider: string },
+  payload: { model: string; provider?: string; download_provider?: string },
   onEvent: (ev: EmbeddingStreamEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  return consumeSSEStream<EmbeddingStreamEvent>('/api/agent/config/embedding/prepare', payload, {
-    signal,
-    onEvent,
-  })
+  return consumeSSEStream<EmbeddingStreamEvent>(
+    '/api/v1/agent/config/embedding/prepare',
+    {
+      model: payload.model,
+      download_provider: payload.download_provider ?? payload.provider,
+    },
+    { signal, onEvent },
+  )
 }
 
 export function applyLocalEmbeddingStream(
@@ -71,7 +78,7 @@ export function applyLocalEmbeddingStream(
   signal?: AbortSignal,
 ): Promise<void> {
   return consumeSSEStream<EmbeddingStreamEvent>(
-    '/api/agent/config/embedding/apply',
+    '/api/v1/agent/config/embedding/apply',
     {},
     { signal, onEvent },
   )

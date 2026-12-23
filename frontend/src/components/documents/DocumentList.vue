@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { Eye, FileText, Loader2, Search, Trash2, X } from '@lucide/vue'
+import { Eye, FileText, Loader2, RotateCcw, Search, Trash2, X } from '@lucide/vue'
 import { batchDeleteDocuments, deleteDocument } from '@/api/documents'
+import { retryDocument } from '@/api/knowledge'
 import type { DocumentInfo } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import { formatFileSize } from '@/utils/format'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 interface Props {
   documents: DocumentInfo[]
@@ -25,6 +28,7 @@ const props = withDefaults(defineProps<Props>(), {
 const emit = defineEmits<{
   viewDetail: [docId: string]
   deleted: []
+  retried: [docId: string]
 }>()
 
 const auth = useAuthStore()
@@ -32,6 +36,7 @@ const searchQuery = ref('')
 const selectedIds = ref<Set<string>>(new Set())
 const confirmDeleteIds = ref<string[] | null>(null)
 const deleting = ref(false)
+const retryingId = ref<string | null>(null)
 
 const filteredDocuments = computed(() => {
   const q = searchQuery.value.trim().toLowerCase()
@@ -59,6 +64,43 @@ const someSelected = computed(
     selectedVisibleCount.value > 0 && selectedVisibleCount.value < filteredDocuments.value.length,
 )
 
+function statusMeta(doc: DocumentInfo): { label: string; className: string; spinning: boolean } {
+  const st = doc.status || 'ready'
+  if (st === 'ready') {
+    return {
+      label: '已就绪',
+      className: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400',
+      spinning: false,
+    }
+  }
+  if (st === 'pending') {
+    return {
+      label: '排队中',
+      className: 'border-border bg-muted text-muted-foreground',
+      spinning: true,
+    }
+  }
+  if (st === 'parsing') {
+    return {
+      label: `解析中 ${doc.progress ?? 0}%`,
+      className: 'border-primary/40 bg-primary/10 text-primary',
+      spinning: true,
+    }
+  }
+  if (st === 'embedding') {
+    return {
+      label: `向量化 ${doc.progress ?? 0}%`,
+      className: 'border-primary/40 bg-primary/10 text-primary',
+      spinning: true,
+    }
+  }
+  return {
+    label: '失败',
+    className: 'border-destructive/40 bg-destructive/10 text-destructive',
+    spinning: false,
+  }
+}
+
 function toggleSelect(id: string) {
   const next = new Set(selectedIds.value)
   if (next.has(id)) next.delete(id)
@@ -74,6 +116,20 @@ function toggleSelectAll() {
     for (const d of filteredDocuments.value) next.add(d.id)
   }
   selectedIds.value = next
+}
+
+async function handleRetry(docId: string) {
+  if (retryingId.value) return
+  retryingId.value = docId
+  try {
+    await retryDocument(docId)
+    toast.success('已重新加入解析队列')
+    emit('retried', docId)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '重试失败')
+  } finally {
+    retryingId.value = null
+  }
 }
 
 async function executeDelete() {
@@ -189,16 +245,54 @@ async function executeDelete() {
           >
             <FileText class="size-4" />
           </div>
-          <div class="min-w-0">
-            <p class="truncate text-sm font-medium">{{ doc.filename }}</p>
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <p class="truncate text-sm font-medium">{{ doc.filename }}</p>
+              <Tooltip v-if="doc.status === 'failed' && doc.error_message">
+                <TooltipTrigger as-child>
+                  <Badge variant="outline" class="text-[10px]" :class="statusMeta(doc).className">
+                    {{ statusMeta(doc).label }}
+                  </Badge>
+                </TooltipTrigger>
+                <TooltipContent side="top" class="max-w-xs text-xs">
+                  {{ doc.error_message }}
+                </TooltipContent>
+              </Tooltip>
+              <Badge
+                v-else
+                variant="outline"
+                class="gap-1 text-[10px] tabular-nums"
+                :class="statusMeta(doc).className"
+              >
+                <Loader2 v-if="statusMeta(doc).spinning" class="size-2.5 animate-spin" />
+                {{ statusMeta(doc).label }}
+              </Badge>
+            </div>
             <p class="text-xs text-muted-foreground">
               {{ doc.chunk_count }} 个文本块
               <span v-if="doc.size"> · {{ formatFileSize(doc.size) }}</span>
+              <span
+                v-if="doc.status === 'failed' && doc.error_message"
+                class="ml-1 text-destructive"
+              >
+                · {{ doc.error_message }}
+              </span>
             </p>
           </div>
         </div>
 
         <div class="flex shrink-0 items-center gap-1">
+          <Button
+            v-if="doc.status === 'failed' && auth.hasPermission('documents.upload')"
+            variant="ghost"
+            size="xs"
+            :disabled="retryingId === doc.id"
+            @click="handleRetry(doc.id)"
+          >
+            <Loader2 v-if="retryingId === doc.id" class="size-3.5 animate-spin" />
+            <RotateCcw v-else class="size-3.5" />
+            重试
+          </Button>
           <Button variant="ghost" size="xs" @click="emit('viewDetail', doc.id)">
             <Eye class="size-3.5" />
             查看

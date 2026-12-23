@@ -11,7 +11,9 @@ import {
   Menu,
   MessageSquare,
   Moon,
+  Plug,
   Settings,
+  ShieldCheck,
   Sun,
   Users,
 } from '@lucide/vue'
@@ -37,7 +39,8 @@ const canSeeHealth = computed(
   () =>
     auth.isSuperAdmin ||
     auth.hasPermission('dashboard.view') ||
-    auth.hasGroupPermission('documents') ||
+    auth.hasPermission('audit.view') ||
+    auth.hasGroupPermission('knowledge') ||
     auth.hasGroupPermission('users'),
 )
 
@@ -55,10 +58,10 @@ const navGroups = computed(() => {
       items: [{ to: '/admin', title: '总览', icon: LayoutGrid }],
     })
   }
-  if (auth.hasGroupPermission('documents')) {
+  if (auth.hasGroupPermission('knowledge')) {
     groups.push({
       label: '知识库',
-      items: [{ to: '/admin/documents', title: '文档管理', icon: FileText }],
+      items: [{ to: '/admin/documents', title: '知识库管理', icon: FileText }],
     })
   }
   if (auth.hasGroupPermission('users')) {
@@ -67,19 +70,31 @@ const navGroups = computed(() => {
       items: [{ to: '/admin/users', title: '用户管理', icon: Users }],
     })
   }
+  const systemItems: { to: string; title: string; icon: typeof LayoutGrid }[] = []
   if (auth.hasPermission('agent.config')) {
+    systemItems.push({ to: '/admin/agent', title: '智能体配置', icon: Settings })
+  }
+  if (auth.hasPermission('mcp.manage')) {
+    systemItems.push({ to: '/admin/mcp', title: 'MCP 工具', icon: Plug })
+  }
+  if (auth.hasPermission('audit.view')) {
+    systemItems.push({ to: '/admin/audit', title: '审计与用量', icon: ShieldCheck })
+  }
+  if (systemItems.length > 0) {
     groups.push({
       label: '系统',
-      items: [{ to: '/admin/agent', title: '智能体配置', icon: Settings }],
+      items: systemItems,
     })
   }
   return groups
 })
 
 const currentTitle = computed(() => {
-  if (route.path === '/admin/documents') return '文档管理'
+  if (route.path === '/admin/documents') return '知识库管理'
   if (route.path === '/admin/users') return '用户管理'
   if (route.path === '/admin/agent') return '智能体配置'
+  if (route.path === '/admin/mcp') return 'MCP 工具服务'
+  if (route.path === '/admin/audit') return '审计与用量监控'
   return '管理后台总览'
 })
 

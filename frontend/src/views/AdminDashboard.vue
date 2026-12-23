@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Activity, Clock, FileText, Info, Lock, RefreshCw, Users } from '@lucide/vue'
+import { Activity, BarChart3, Clock, FileText, Info, Lock, RefreshCw, Users } from '@lucide/vue'
 import { useAuthStore } from '@/stores/auth'
 import { useHealthQuery } from '@/queries/health'
 import { useDocumentsQuery } from '@/queries/documents'
 import { useUsersQuery } from '@/queries/users'
+import { useDashboardOverviewQuery } from '@/queries/audit'
 import { formatUptime } from '@/utils/format'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -12,30 +13,53 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Skeleton } from '@/components/ui/skeleton'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 const auth = useAuthStore()
-const canViewDocs = computed(() => auth.hasPermission('documents.view'))
+const canViewDocs = computed(() => auth.hasPermission('knowledge.view'))
 const canViewUsers = computed(() => auth.hasPermission('users.view'))
+const canViewOverview = computed(
+  () =>
+    auth.isSuperAdmin ||
+    auth.hasPermission('dashboard.view') ||
+    auth.hasPermission('knowledge.view') ||
+    auth.hasPermission('users.view') ||
+    auth.hasPermission('audit.view'),
+)
 
 const health = useHealthQuery()
 const docsQuery = useDocumentsQuery(canViewDocs)
 const usersQuery = useUsersQuery(canViewUsers)
+const overviewQuery = useDashboardOverviewQuery(canViewOverview)
 
-const totalDocs = computed(() => docsQuery.data.value?.length ?? 0)
-const totalChunks = computed(() =>
-  (docsQuery.data.value ?? []).reduce((sum, d) => sum + (d.chunk_count || 0), 0),
+const overview = computed(() => overviewQuery.data.value ?? null)
+const totalDocs = computed(() => overview.value?.total_docs ?? docsQuery.data.value?.length ?? 0)
+const totalKbs = computed(() => overview.value?.total_kbs ?? 0)
+const pendingDocs = computed(() => overview.value?.pending_docs ?? 0)
+const failedDocs = computed(() => overview.value?.failed_docs ?? 0)
+const totalChunks = computed(
+  () =>
+    overview.value?.total_chunks ??
+    (docsQuery.data.value ?? []).reduce((sum, d) => sum + (d.chunk_count || 0), 0),
 )
+
+const dailyUsage = computed(() => overview.value?.daily_usage ?? [])
+const maxDailyCalls = computed(() => Math.max(1, ...dailyUsage.value.map((d) => d.calls || 0)))
 
 const userStats = computed(() => {
   const list = usersQuery.data.value ?? []
   return {
-    total: list.length,
-    employees: list.filter((u) => u.role === 'employee').length,
-    employeesOnline: list.filter((u) => u.role === 'employee' && u.is_online).length,
-    admins: list.filter((u) => u.role === 'admin' || u.role === 'super_admin').length,
-    adminsOnline: list.filter(
-      (u) => (u.role === 'admin' || u.role === 'super_admin') && u.is_online,
-    ).length,
+    total: overview.value?.total_users ?? list.length,
+    employees: overview.value?.employees ?? list.filter((u) => u.role === 'employee').length,
+    employeesOnline:
+      overview.value?.employees_online ??
+      list.filter((u) => u.role === 'employee' && u.is_online).length,
+    admins:
+      overview.value?.admins ??
+      list.filter((u) => u.role === 'admin' || u.role === 'super_admin').length,
+    adminsOnline:
+      overview.value?.admins_online ??
+      list.filter((u) => (u.role === 'admin' || u.role === 'super_admin') && u.is_online).length,
   }
 })
 
@@ -43,6 +67,7 @@ const loading = computed(
   () =>
     (canViewDocs.value && docsQuery.isPending.value) ||
     (canViewUsers.value && usersQuery.isPending.value) ||
+    (canViewOverview.value && overviewQuery.isPending.value && !overview.value) ||
     (health.isPending.value && !health.data.value),
 )
 
@@ -108,8 +133,8 @@ const isHealthy = computed(() => health.data.value?.status === 'healthy')
 
     <Transition name="panel-fade" mode="out-in">
       <div v-if="loading" key="loading" class="space-y-4">
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <Card v-for="i in 3" :key="i" class="gap-0 py-0 shadow-xs">
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <Card v-for="i in 4" :key="i" class="gap-0 py-0 shadow-xs">
             <CardContent class="p-5 space-y-3">
               <div class="flex items-center gap-3">
                 <Skeleton class="size-9 rounded-lg" />
@@ -132,7 +157,7 @@ const isHealthy = computed(() => health.data.value?.status === 'healthy')
 
       <div v-else key="content" class="space-y-5 md:space-y-6">
         <!-- KPI cards -->
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Card
             class="gap-0 py-0 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
           >
@@ -144,7 +169,7 @@ const isHealthy = computed(() => health.data.value?.status === 'healthy')
                   <FileText class="size-4" />
                 </div>
                 <div>
-                  <p class="text-xs text-muted-foreground">文档总数</p>
+                  <p class="text-xs text-muted-foreground">知识库与文档</p>
                   <p v-if="canViewDocs" class="text-2xl font-bold tabular-nums">
                     {{ totalDocs.toLocaleString() }}
                   </p>
@@ -153,16 +178,31 @@ const isHealthy = computed(() => health.data.value?.status === 'healthy')
                   </p>
                 </div>
               </div>
-              <p class="text-xs text-muted-foreground">
-                <template v-if="canViewDocs">
-                  共
+              <div v-if="canViewDocs" class="space-y-1.5 text-xs text-muted-foreground">
+                <p>
+                  <span v-if="totalKbs > 0">
+                    <span class="font-medium tabular-nums text-foreground">{{ totalKbs }}</span>
+                    个知识库 ·
+                  </span>
                   <span class="font-medium tabular-nums text-foreground">
                     {{ totalChunks.toLocaleString() }}
                   </span>
                   个文本块
-                </template>
-                <template v-else>需要 documents.view 权限</template>
-              </p>
+                </p>
+                <div v-if="pendingDocs > 0 || failedDocs > 0" class="flex flex-wrap gap-1.5">
+                  <Badge v-if="pendingDocs > 0" variant="secondary" class="px-1.5 py-0 text-[10px]">
+                    处理中 {{ pendingDocs }}
+                  </Badge>
+                  <Badge
+                    v-if="failedDocs > 0"
+                    variant="destructive"
+                    class="px-1.5 py-0 text-[10px]"
+                  >
+                    失败 {{ failedDocs }}
+                  </Badge>
+                </div>
+              </div>
+              <p v-else class="text-xs text-muted-foreground">需要 knowledge.view 权限</p>
             </CardContent>
           </Card>
 
@@ -216,6 +256,40 @@ const isHealthy = computed(() => health.data.value?.status === 'healthy')
             <CardContent class="p-5">
               <div class="mb-3 flex items-center gap-3">
                 <div
+                  class="flex size-9 items-center justify-center rounded-lg bg-primary/10 text-primary"
+                >
+                  <BarChart3 class="size-4" />
+                </div>
+                <div>
+                  <p class="text-xs text-muted-foreground">近 7 日调用</p>
+                  <p v-if="overview" class="text-2xl font-bold tabular-nums">
+                    {{ overview.calls_7d.toLocaleString() }}
+                  </p>
+                  <p v-else class="text-xs text-muted-foreground mt-1">暂无数据</p>
+                </div>
+              </div>
+              <div v-if="overview" class="space-y-1 text-xs text-muted-foreground tabular-nums">
+                <div class="flex items-center justify-between">
+                  <span>Token 用量</span>
+                  <span class="font-medium text-foreground">
+                    {{ overview.tokens_7d.toLocaleString() }}
+                  </span>
+                </div>
+                <div class="flex items-center justify-between">
+                  <span>平均延迟</span>
+                  <span>{{ overview.avg_latency_ms_7d }} ms</span>
+                </div>
+              </div>
+              <p v-else class="text-xs text-muted-foreground">等待产生对话记录</p>
+            </CardContent>
+          </Card>
+
+          <Card
+            class="gap-0 py-0 shadow-xs transition-all duration-200 hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-md"
+          >
+            <CardContent class="p-5">
+              <div class="mb-3 flex items-center gap-3">
+                <div
                   class="flex size-9 items-center justify-center rounded-lg bg-muted text-muted-foreground"
                 >
                   <Activity class="size-4" />
@@ -242,6 +316,54 @@ const isHealthy = computed(() => health.data.value?.status === 'healthy')
             </CardContent>
           </Card>
         </div>
+
+        <!-- 7-day LLM usage trend -->
+        <Card v-if="dailyUsage.length > 0" class="gap-0 overflow-hidden py-0 shadow-xs">
+          <CardHeader
+            class="flex flex-row items-center justify-between border-b border-border/60 bg-muted/30 px-5 py-3.5 space-y-0 [.border-b]:pb-3.5"
+          >
+            <CardTitle class="flex items-center gap-2 text-sm font-semibold">
+              <BarChart3 class="size-4 text-muted-foreground" />
+              近 7 日调用趋势
+            </CardTitle>
+            <span class="text-xs text-muted-foreground tabular-nums">
+              共 {{ overview?.calls_7d.toLocaleString() ?? 0 }} 次调用 ·
+              {{ overview?.tokens_7d.toLocaleString() ?? 0 }} tokens
+            </span>
+          </CardHeader>
+          <CardContent class="p-5">
+            <div class="grid h-36 grid-cols-7 items-end gap-2 sm:gap-3">
+              <Tooltip v-for="point in dailyUsage" :key="point.date">
+                <TooltipTrigger as-child>
+                  <div class="flex h-full flex-col items-center justify-end gap-1.5">
+                    <span class="text-[10px] tabular-nums text-muted-foreground">
+                      {{ point.calls }}
+                    </span>
+                    <div class="flex w-full flex-1 items-end justify-center">
+                      <div
+                        class="w-full max-w-10 rounded-t-md bg-primary/80 transition-all duration-300 hover:bg-primary"
+                        :class="point.errors > 0 ? 'ring-1 ring-destructive/50' : ''"
+                        :style="{
+                          height: `${point.calls > 0 ? Math.max(8, Math.round((point.calls / maxDailyCalls) * 100)) : 2}%`,
+                          opacity: point.calls > 0 ? 1 : 0.25,
+                        }"
+                      />
+                    </div>
+                    <span class="text-[10px] tabular-nums text-muted-foreground">
+                      {{ point.date.slice(5) }}
+                    </span>
+                  </div>
+                </TooltipTrigger>
+                <TooltipContent side="top" class="text-xs tabular-nums">
+                  <p class="font-medium">{{ point.date }}</p>
+                  <p>调用：{{ point.calls }} 次（异常 {{ point.errors }}）</p>
+                  <p>Tokens：{{ point.tokens.toLocaleString() }}</p>
+                  <p>平均延迟：{{ point.avg_latency_ms }} ms</p>
+                </TooltipContent>
+              </Tooltip>
+            </div>
+          </CardContent>
+        </Card>
 
         <!-- System Status Detail -->
         <Card class="gap-0 overflow-hidden py-0 shadow-xs">

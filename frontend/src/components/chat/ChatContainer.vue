@@ -13,6 +13,7 @@ import {
 import { useChatStore } from '@/stores/chat'
 import { useAuthStore } from '@/stores/auth'
 import { useChatSuggestionsQuery } from '@/queries/chat'
+import { useKnowledgeBasesQuery } from '@/queries/documents'
 import BrandIcon from '@/components/common/BrandIcon.vue'
 import ChatMessage from './ChatMessage.vue'
 import ChatInput from './ChatInput.vue'
@@ -34,7 +35,9 @@ const emit = defineEmits<{
 const chat = useChatStore()
 const auth = useAuthStore()
 const { data: suggestionsData, isPending: suggestionsPending } = useChatSuggestionsQuery()
+const { data: knowledgeBasesData } = useKnowledgeBasesQuery(false, true)
 const suggestions = computed(() => suggestionsData.value || [])
+const knowledgeBases = computed(() => knowledgeBasesData.value || [])
 
 const scrollContainerRef = useTemplateRef<HTMLDivElement>('scrollContainerRef')
 const searchInputRef = useTemplateRef<HTMLInputElement>('searchInputRef')
@@ -542,6 +545,7 @@ defineExpose({ toggleSearch })
               @retry="requestRetry"
               @delete-msg="requestDeleteMsg"
               @view-steps="emit('viewSteps', $event)"
+              @approve="(msgId, approved) => chat.resumeApproval(msgId, approved)"
             />
           </div>
         </template>
@@ -629,9 +633,13 @@ defineExpose({ toggleSearch })
       :disabled="chat.isStreaming"
       :is-streaming="chat.isStreaming"
       :agent-mode="chat.useAgentMode"
+      :knowledge-bases="knowledgeBases"
+      :selected-kb-ids="chat.selectedKbIds"
       @send="handleSend"
       @stop="chat.stopStreaming()"
       @toggle-agent-mode="chat.toggleAgentMode()"
+      @toggle-kb="chat.toggleKbSelection($event)"
+      @clear-kbs="chat.clearSelectedKbs()"
     />
 
     <ConfirmDialog

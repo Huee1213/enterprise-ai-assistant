@@ -9,11 +9,16 @@ const PERM_DEPS: Record<string, string[]> = {
   'documents.upload': ['documents.view'],
   'documents.delete': ['documents.view'],
   'documents.download': ['documents.view'],
+  'knowledge.manage': ['knowledge.view'],
+  'knowledge.upload': ['knowledge.view'],
+  'knowledge.delete': ['knowledge.view'],
+  'knowledge.download': ['knowledge.view'],
   'users.create': ['users.view'],
   'users.edit': ['users.view'],
   'users.delete': ['users.view'],
   'users.import': ['users.view'],
   'users.view_data': ['users.view'],
+  'system.admins.manage': ['system.admins.view'],
 }
 
 const CHILD_PERMS: Record<string, string[]> = {}

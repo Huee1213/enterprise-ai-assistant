@@ -1,38 +1,54 @@
-import { dispatchAuthExpired, dispatchStaleSession } from './client'
+import {
+  clearStoredTokens,
+  dispatchAuthExpired,
+  dispatchStaleSession,
+  getStoredRefreshToken,
+  getStoredToken,
+  isRevokedResponse,
+  tryRefreshAccessToken,
+} from './client'
 
 export interface SSEStreamOptions<T> {
+  method?: 'GET' | 'POST'
   signal?: AbortSignal
   onEvent: (data: T) => void
 }
 
 /**
- * Consume a POST-based SSE stream emitting `data: <JSON>\n\n` frames.
- * Handles Bearer token injection, 401 stale-session / auth-expired events,
- * chunked UTF-8 decoding, and trailing buffered frames.
+ * Consume a GET or POST SSE stream emitting `data: <JSON>\n\n` frames.
+ * Handles Bearer token injection, 401 token refresh retry, stale-session /
+ * auth-expired events, chunked UTF-8 decoding, and trailing buffered frames.
  */
 export async function consumeSSEStream<T = unknown>(
   url: string,
   body: unknown,
   options: SSEStreamOptions<T>,
+  _retried = false,
 ): Promise<void> {
-  const token = localStorage.getItem('token')
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  const method = options.method ?? 'POST'
+  const token = getStoredToken()
+  const headers: Record<string, string> = {}
+  if (method !== 'GET') {
+    headers['Content-Type'] = 'application/json'
+  }
   if (token) {
     headers.Authorization = `Bearer ${token}`
   }
 
   const response = await fetch(url, {
-    method: 'POST',
+    method,
     headers,
-    body: JSON.stringify(body),
+    body: method === 'GET' ? undefined : JSON.stringify(body),
     signal: options.signal,
   })
 
   if (!response.ok) {
     let detail = ''
+    let code = ''
     try {
-      const json = await response.json()
+      const json = (await response.json()) as { detail?: unknown; code?: unknown }
       detail = typeof json?.detail === 'string' ? json.detail : ''
+      code = typeof json?.code === 'string' ? json.code : ''
     } catch {
       // fall back to text
     }
@@ -40,10 +56,15 @@ export async function consumeSSEStream<T = unknown>(
       detail = (await response.text().catch(() => '')) || `HTTP ${response.status}`
     }
     if (response.status === 401) {
-      if (detail.includes('已在其他地方登录') && token) {
+      if (isRevokedResponse(code, detail) && token) {
         dispatchStaleSession()
+      } else if (!_retried && getStoredRefreshToken()) {
+        const refreshed = await tryRefreshAccessToken()
+        if (refreshed) {
+          return consumeSSEStream<T>(url, body, options, true)
+        }
       } else if (token) {
-        localStorage.removeItem('token')
+        clearStoredTokens()
         dispatchAuthExpired()
       }
     }

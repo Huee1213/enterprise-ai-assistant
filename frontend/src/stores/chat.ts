@@ -1,8 +1,16 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
-import type { Conversation, Message, ConversationSummaryItem } from '@/types'
+import type {
+  ApprovalPayload,
+  Conversation,
+  ConversationSummaryItem,
+  Message,
+  SSEEvent,
+  TokenUsage,
+} from '@/types'
 import {
   createChatStream,
+  resumeChatStream,
   generateTitle,
   fetchConversations,
   fetchConversationMessages,
@@ -24,6 +32,7 @@ export const useChatStore = defineStore('chat', () => {
   const streamingConversationId = ref<string | null>(null)
   const streamingMessageId = ref<string | null>(null)
   const useAgentMode = ref(true)
+  const selectedKbIds = ref<string[]>([])
   const loadingHistory = ref(false)
 
   let currentAbortController: AbortController | null = null
@@ -66,6 +75,8 @@ export const useChatStore = defineStore('chat', () => {
       id,
       title: '新对话',
       messages: [],
+      mode: useAgentMode.value ? 'agent' : 'rag',
+      kb_ids: [...selectedKbIds.value],
       createdAt: new Date(),
       updatedAt: new Date(),
     })
@@ -81,11 +92,15 @@ export const useChatStore = defineStore('chat', () => {
         if (sc.title && sc.title !== '新对话') {
           existing.title = sc.title
         }
+        if (sc.mode) existing.mode = sc.mode
+        if (Array.isArray(sc.kb_ids)) existing.kb_ids = sc.kb_ids
       } else {
         conversations.value.push({
           id: sc.conversation_id,
           title: sc.title || '新对话',
           messages: [],
+          mode: sc.mode,
+          kb_ids: Array.isArray(sc.kb_ids) ? sc.kb_ids : [],
           createdAt: new Date(sc.latest),
           updatedAt: new Date(sc.latest),
         })
@@ -111,6 +126,7 @@ export const useChatStore = defineStore('chat', () => {
     stopStreaming()
     conversations.value = []
     activeConversationId.value = null
+    selectedKbIds.value = []
     loadingHistory.value = false
   }
 
@@ -139,12 +155,23 @@ export const useChatStore = defineStore('chat', () => {
           backendId: m.id,
           status: 'done',
         }
+        // v2.0 top-level structured fields
+        if (typeof m.reasoning === 'string' && m.reasoning) msg.reasoning = m.reasoning
+        if (Array.isArray(m.sources) && m.sources.length > 0) msg.sources = m.sources
+        if (Array.isArray(m.steps) && m.steps.length > 0) msg.steps = m.steps
+        if (m.usage && typeof m.usage === 'object' && Object.keys(m.usage).length > 0) {
+          msg.usage = m.usage
+        }
+        // Legacy metadata JSON fallback
         if (m.metadata && m.metadata !== '{}') {
           try {
             const meta = JSON.parse(m.metadata)
-            if (Array.isArray(meta.steps)) msg.steps = meta.steps
-            if (typeof meta.reasoning === 'string') msg.reasoning = meta.reasoning
-            if (Array.isArray(meta.sources)) msg.sources = meta.sources
+            if (!msg.steps && Array.isArray(meta.steps)) msg.steps = meta.steps
+            if (!msg.reasoning && typeof meta.reasoning === 'string') msg.reasoning = meta.reasoning
+            if (!msg.sources && Array.isArray(meta.sources)) msg.sources = meta.sources
+            if (!msg.usage && meta.usage && typeof meta.usage === 'object') {
+              msg.usage = meta.usage as TokenUsage
+            }
           } catch {
             // ignore malformed metadata
           }
@@ -234,6 +261,18 @@ export const useChatStore = defineStore('chat', () => {
     useAgentMode.value = !useAgentMode.value
   }
 
+  function toggleKbSelection(kbId: string) {
+    if (selectedKbIds.value.includes(kbId)) {
+      selectedKbIds.value = selectedKbIds.value.filter((id) => id !== kbId)
+    } else {
+      selectedKbIds.value = [...selectedKbIds.value, kbId]
+    }
+  }
+
+  function clearSelectedKbs() {
+    selectedKbIds.value = []
+  }
+
   function finalizeStream(convId?: string, assistantMsgId?: string, stopped = false) {
     isStreaming.value = false
     streamingConversationId.value = null
@@ -283,6 +322,124 @@ export const useChatStore = defineStore('chat', () => {
     await sendMessage(newContent, true)
   }
 
+  function bindStreamHandlers(
+    convId: string,
+    userMsgId: string | null,
+    assistantMsgId: string,
+    initialContent: string,
+    onDone?: (finalContent: string) => void,
+  ) {
+    let accumulatedContent = initialContent
+    let lastUserBackendId: number | null = null
+    let lastAssistantBackendId: number | null = null
+    let finished = false
+    let waitingApproval = false
+
+    const applySavedIds = () => {
+      if (userMsgId && lastUserBackendId) {
+        updateMessageById(convId, userMsgId, () => ({ backendId: lastUserBackendId! }))
+      }
+      if (lastAssistantBackendId) {
+        updateMessageById(convId, assistantMsgId, () => ({ backendId: lastAssistantBackendId! }))
+      }
+    }
+
+    const onEvent = (ev: SSEEvent) => {
+      if (finished) return
+      if (ev.event === 'token') {
+        accumulatedContent += String(ev.data ?? '')
+        updateMessageById(convId, assistantMsgId, () => ({ content: accumulatedContent }))
+      } else if (ev.event === 'sources') {
+        updateMessageById(convId, assistantMsgId, () => ({ sources: ev.data }))
+      } else if (ev.event === 'reasoning') {
+        updateMessageById(convId, assistantMsgId, (prev) => ({
+          reasoning: (prev.reasoning || '') + String(ev.data ?? ''),
+        }))
+      } else if (ev.event === 'step' || ev.event === 'steps') {
+        const list = Array.isArray(ev.data) ? ev.data : [ev.data]
+        updateMessageById(convId, assistantMsgId, (prev) => ({
+          steps: [
+            ...(prev.steps || []),
+            ...list.map((s) => ({ ...s, duration_ms: s?.duration_ms || 0 })),
+          ],
+        }))
+      } else if (ev.event === 'usage') {
+        if (ev.data && typeof ev.data === 'object') {
+          updateMessageById(convId, assistantMsgId, () => ({
+            usage: ev.data as TokenUsage,
+          }))
+        }
+      } else if (ev.event === 'approval_required') {
+        waitingApproval = true
+        updateMessageById(convId, assistantMsgId, () => ({
+          pendingApproval: ev.data as ApprovalPayload,
+          status: 'done',
+        }))
+      } else if (ev.event === 'saved_msg_ids') {
+        lastUserBackendId = ev.data?.user_msg_id ?? null
+        lastAssistantBackendId = ev.data?.assistant_msg_id ?? null
+        applySavedIds()
+      } else if (ev.event === 'error') {
+        finished = true
+        const errText = typeof ev.data === 'string' ? ev.data : ev.data?.message || '流式生成失败'
+        updateMessageById(convId, assistantMsgId, () => ({
+          content: accumulatedContent
+            ? `${accumulatedContent}\n\n错误：${errText}`
+            : `错误：${errText}`,
+          status: 'error',
+          pendingApproval: null,
+        }))
+        applySavedIds()
+        finalizeStream(convId, assistantMsgId, false)
+      } else if (ev.event === 'done') {
+        finished = true
+        applySavedIds()
+        updateMessageById(convId, assistantMsgId, (prev) => ({
+          status: 'done',
+          pendingApproval: waitingApproval ? prev.pendingApproval : null,
+        }))
+        if (!waitingApproval) {
+          onDone?.(accumulatedContent)
+        }
+        finalizeStream(convId, assistantMsgId, false)
+      }
+    }
+
+    const onError = (err: Error) => {
+      if (finished) return
+      finished = true
+      updateMessageById(convId, assistantMsgId, () => ({
+        content: accumulatedContent
+          ? `${accumulatedContent}\n\n错误：${err.message}`
+          : `错误：${err.message}`,
+        status: 'error',
+        pendingApproval: null,
+      }))
+      finalizeStream(convId, assistantMsgId, false)
+    }
+
+    const onComplete = () => {
+      if (finished) return
+      finished = true
+      applySavedIds()
+      updateMessageById(convId, assistantMsgId, (prev) => ({
+        status: prev.status === 'streaming' ? 'done' : prev.status,
+      }))
+      if (!waitingApproval) {
+        onDone?.(accumulatedContent)
+      }
+      finalizeStream(convId, assistantMsgId, false)
+    }
+
+    const onAbort = () => {
+      if (finished) return
+      finished = true
+      finalizeStream(convId, assistantMsgId, true)
+    }
+
+    return { onEvent, onError, onComplete, onAbort }
+  }
+
   function sendMessage(content: string, skipTitle = false): Promise<void> {
     return new Promise((resolve) => {
       if (isStreaming.value) {
@@ -313,20 +470,12 @@ export const useChatStore = defineStore('chat', () => {
         return
       }
 
-      const userMsgId = userMsg.id
-      const assistantMsgId = assistantMsg.id
-
       isStreaming.value = true
       streamingConversationId.value = convId
-      streamingMessageId.value = assistantMsgId
+      streamingMessageId.value = assistantMsg.id
       pendingStreamResolve = resolve
 
-      let accumulatedContent = ''
       let titled = false
-      let lastUserBackendId: number | null = null
-      let lastAssistantBackendId: number | null = null
-      let finished = false
-
       const doTitle = (full: string) => {
         if (titled) return
         titled = true
@@ -339,90 +488,64 @@ export const useChatStore = defineStore('chat', () => {
           .catch(() => {})
       }
 
-      const applySavedIds = () => {
-        if (lastUserBackendId) {
-          updateMessageById(convId, userMsgId, () => ({ backendId: lastUserBackendId! }))
+      const handlers = bindStreamHandlers(convId, userMsg.id, assistantMsg.id, '', (finalText) => {
+        if (isFirst && finalText) {
+          doTitle(`用户说: ${content}\nAI回复: ${finalText}`)
         }
-        if (lastAssistantBackendId) {
-          updateMessageById(convId, assistantMsgId, () => ({ backendId: lastAssistantBackendId! }))
-        }
-      }
+      })
 
       currentAbortController = createChatStream(
-        { message: content, conversation_id: convId, use_agent: useAgentMode.value },
-        (ev) => {
-          if (finished) return
-          if (ev.event === 'token') {
-            accumulatedContent += String(ev.data ?? '')
-            updateMessageById(convId, assistantMsgId, () => ({ content: accumulatedContent }))
-          } else if (ev.event === 'sources') {
-            updateMessageById(convId, assistantMsgId, () => ({ sources: ev.data }))
-          } else if (ev.event === 'reasoning') {
-            updateMessageById(convId, assistantMsgId, (prev) => ({
-              reasoning: (prev.reasoning || '') + String(ev.data ?? ''),
-            }))
-          } else if (ev.event === 'step' || ev.event === 'steps') {
-            const list = Array.isArray(ev.data) ? ev.data : [ev.data]
-            updateMessageById(convId, assistantMsgId, (prev) => ({
-              steps: [
-                ...(prev.steps || []),
-                ...list.map((s) => ({ ...s, duration_ms: s?.duration_ms || 0 })),
-              ],
-            }))
-          } else if (ev.event === 'saved_msg_ids') {
-            lastUserBackendId = ev.data?.user_msg_id ?? null
-            lastAssistantBackendId = ev.data?.assistant_msg_id ?? null
-            applySavedIds()
-          } else if (ev.event === 'error') {
-            finished = true
-            const errText =
-              typeof ev.data === 'string' ? ev.data : ev.data?.message || '流式生成失败'
-            updateMessageById(convId, assistantMsgId, () => ({
-              content: accumulatedContent
-                ? `${accumulatedContent}\n\n错误：${errText}`
-                : `错误：${errText}`,
-              status: 'error',
-            }))
-            applySavedIds()
-            finalizeStream(convId, assistantMsgId, false)
-          } else if (ev.event === 'done') {
-            finished = true
-            applySavedIds()
-            updateMessageById(convId, assistantMsgId, () => ({ status: 'done' }))
-            if (isFirst && accumulatedContent) {
-              doTitle(`用户说: ${content}\nAI回复: ${accumulatedContent}`)
-            }
-            finalizeStream(convId, assistantMsgId, false)
-          }
+        {
+          message: content,
+          conversation_id: convId,
+          mode: useAgentMode.value ? 'agent' : 'rag',
+          kb_ids: [...selectedKbIds.value],
         },
-        (err) => {
-          if (finished) return
-          finished = true
-          updateMessageById(convId, assistantMsgId, () => ({
-            content: accumulatedContent
-              ? `${accumulatedContent}\n\n错误：${err.message}`
-              : `错误：${err.message}`,
-            status: 'error',
-          }))
-          finalizeStream(convId, assistantMsgId, false)
-        },
-        () => {
-          if (finished) return
-          finished = true
-          applySavedIds()
-          updateMessageById(convId, assistantMsgId, (prev) => ({
-            status: prev.status === 'streaming' ? 'done' : prev.status,
-          }))
-          if (isFirst && accumulatedContent) {
-            doTitle(`用户说: ${content}\nAI回复: ${accumulatedContent}`)
-          }
-          finalizeStream(convId, assistantMsgId, false)
-        },
-        () => {
-          if (finished) return
-          finished = true
-          finalizeStream(convId, assistantMsgId, true)
-        },
+        handlers.onEvent,
+        handlers.onError,
+        handlers.onComplete,
+        handlers.onAbort,
+      )
+    })
+  }
+
+  function resumeApproval(msgId: string, approved: boolean, reason = ''): Promise<void> {
+    return new Promise((resolve) => {
+      if (isStreaming.value) {
+        resolve()
+        return
+      }
+      const conv = activeConversation.value
+      if (!conv) {
+        resolve()
+        return
+      }
+      const msg = conv.messages.find((m) => m.id === msgId)
+      if (!msg) {
+        resolve()
+        return
+      }
+
+      const convId = conv.id
+      const existingContent = msg.content || ''
+      updateMessageById(convId, msgId, () => ({
+        pendingApproval: null,
+        status: 'streaming',
+      }))
+
+      isStreaming.value = true
+      streamingConversationId.value = convId
+      streamingMessageId.value = msgId
+      pendingStreamResolve = resolve
+
+      const handlers = bindStreamHandlers(convId, null, msgId, existingContent)
+      currentAbortController = resumeChatStream(
+        convId,
+        { approved, reason },
+        handlers.onEvent,
+        handlers.onError,
+        handlers.onComplete,
+        handlers.onAbort,
       )
     })
   }
@@ -436,6 +559,7 @@ export const useChatStore = defineStore('chat', () => {
     streamingConversationId,
     streamingMessageId,
     useAgentMode,
+    selectedKbIds,
     loadingHistory,
     createConversation,
     selectConversation,
@@ -444,9 +568,12 @@ export const useChatStore = defineStore('chat', () => {
     resetConversations,
     addMessage,
     sendMessage,
+    resumeApproval,
     stopStreaming,
     resendEdit,
     toggleAgentMode,
+    toggleKbSelection,
+    clearSelectedKbs,
     deleteMessages,
   }
 })

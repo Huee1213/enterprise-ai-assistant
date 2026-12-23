@@ -45,6 +45,9 @@ const toolSwitches = [
   { key: 'enable_knowledge_search', label: '知识库检索' },
   { key: 'enable_summarize', label: '摘要生成' },
   { key: 'enable_time_tool', label: '时间查询' },
+  { key: 'enable_mcp_tools', label: 'MCP 外部工具' },
+  { key: 'enable_checkpointer', label: 'LangGraph 状态检查点' },
+  { key: 'enable_hitl', label: '敏感工具人工审批 (HITL)' },
 ]
 
 function handleConfirmReset() {

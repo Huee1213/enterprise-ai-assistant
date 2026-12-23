@@ -40,7 +40,11 @@ const router = createRouter({
           path: 'documents',
           name: 'admin-documents',
           component: () => import('@/views/DocumentsView.vue'),
-          meta: { requiredGroup: 'documents' },
+          meta: { requiredGroup: 'knowledge' },
+        },
+        {
+          path: 'knowledge',
+          redirect: '/admin/documents',
         },
         {
           path: 'users',
@@ -53,6 +57,18 @@ const router = createRouter({
           name: 'admin-agent',
           component: () => import('@/views/AdminAgentConfig.vue'),
           meta: { requiredPermission: 'agent.config' },
+        },
+        {
+          path: 'mcp',
+          name: 'admin-mcp',
+          component: () => import('@/views/AdminMcpView.vue'),
+          meta: { requiredPermission: 'mcp.manage' },
+        },
+        {
+          path: 'audit',
+          name: 'admin-audit',
+          component: () => import('@/views/AdminAuditView.vue'),
+          meta: { requiredPermission: 'audit.view' },
         },
       ],
     },

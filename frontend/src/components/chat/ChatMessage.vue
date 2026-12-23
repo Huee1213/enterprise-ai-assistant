@@ -10,12 +10,14 @@ import {
   Paperclip,
   Pencil,
   RotateCcw,
+  ShieldAlert,
   Sparkles,
   Trash2,
 } from '@lucide/vue'
 import type { Message } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import { handleMarkdownCopyClick, renderMarkdown, splitHighlightParts } from '@/utils/markdown'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -42,6 +44,7 @@ const emit = defineEmits<{
   retry: [msgId: string]
   deleteMsg: [msgId: string]
   viewSteps: [msgId: string]
+  approve: [msgId: string, approved: boolean]
 }>()
 
 const auth = useAuthStore()
@@ -364,6 +367,44 @@ const timeLabel = computed(() => {
         @click="onMarkdownClick"
       />
 
+      <!-- HITL Sensitive Tool Approval Card -->
+      <div
+        v-if="props.message.pendingApproval"
+        class="mt-3 space-y-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5"
+      >
+        <div
+          class="flex items-center gap-2 text-xs font-semibold text-amber-700 dark:text-amber-300"
+        >
+          <ShieldAlert class="size-4 shrink-0" />
+          <span>敏感工具需要审批</span>
+        </div>
+        <div
+          v-for="tool in props.message.pendingApproval.tools"
+          :key="tool.id || tool.name"
+          class="space-y-1.5 rounded-lg border border-amber-500/25 bg-background/70 p-2.5"
+        >
+          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+            <span class="font-mono font-medium text-foreground">{{ tool.name }}</span>
+            <Badge
+              v-if="tool.server_name"
+              variant="outline"
+              class="border-amber-500/40 px-1.5 py-0 text-[10px] text-amber-700 dark:text-amber-300"
+            >
+              {{ tool.server_name }}
+            </Badge>
+          </div>
+          <pre
+            class="max-h-36 overflow-auto rounded bg-muted/60 p-2 font-mono text-[11px] leading-relaxed text-foreground/85"
+            >{{ JSON.stringify(tool.args ?? {}, null, 2) }}</pre>
+        </div>
+        <div class="flex items-center gap-2 pt-0.5">
+          <Button size="xs" @click="emit('approve', props.message.id, true)">批准执行</Button>
+          <Button variant="outline" size="xs" @click="emit('approve', props.message.id, false)">
+            拒绝
+          </Button>
+        </div>
+      </div>
+
       <!-- Compact citation pills -->
       <div
         v-if="props.message.sources && props.message.sources.length > 0 && !props.isStreaming"
@@ -373,19 +414,32 @@ const timeLabel = computed(() => {
           <Paperclip class="size-3" />
           来源
         </span>
-        <span
-          v-for="(source, i) in props.message.sources"
-          :key="i"
-          class="inline-flex items-center rounded-full bg-muted/75 px-2.5 py-0.5 text-xs text-muted-foreground dark:bg-muted/50"
-        >
-          {{ source.source }}
-        </span>
+        <Tooltip v-for="(source, i) in props.message.sources" :key="i">
+          <TooltipTrigger as-child>
+            <span
+              class="inline-flex items-center rounded-full bg-muted/75 px-2.5 py-0.5 text-xs text-muted-foreground dark:bg-muted/50"
+            >
+              {{ source.source }}
+            </span>
+          </TooltipTrigger>
+          <TooltipContent side="top" class="max-w-xs text-xs">
+            <p class="font-medium">{{ source.source }}</p>
+            <p
+              v-if="source.kb_name || source.score !== undefined"
+              class="mt-0.5 text-[11px] opacity-80"
+            >
+              <span v-if="source.kb_name">知识库：{{ source.kb_name }}</span>
+              <span v-if="source.kb_name && source.score !== undefined"> · </span>
+              <span v-if="source.score !== undefined">相关度：{{ source.score.toFixed(3) }}</span>
+            </p>
+          </TooltipContent>
+        </Tooltip>
       </div>
 
       <!-- Minimalist icon action bar below AI reply -->
       <div
         v-if="!props.isStreaming && (props.message.content || props.message.status === 'stopped')"
-        class="mt-2.5 -ml-1.5 flex items-center gap-0.5 transition-opacity"
+        class="mt-2.5 -ml-1.5 flex flex-wrap items-center gap-0.5 transition-opacity"
         :class="
           props.isLastMsg
             ? 'opacity-100'
@@ -449,6 +503,16 @@ const timeLabel = computed(() => {
           class="ml-1.5 text-[11px] tabular-nums text-muted-foreground/55 opacity-0 transition-opacity group-hover:opacity-100"
         >
           {{ timeLabel }}
+        </span>
+
+        <span
+          v-if="props.message.usage?.total_tokens"
+          class="ml-1.5 text-[11px] tabular-nums text-muted-foreground/55"
+        >
+          {{ props.message.usage.total_tokens.toLocaleString() }} tokens
+          <template v-if="props.message.usage.latency_ms">
+            · {{ (props.message.usage.latency_ms / 1000).toFixed(1) }}s
+          </template>
         </span>
       </div>
     </div>

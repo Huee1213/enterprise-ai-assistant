@@ -336,6 +336,13 @@ watch(
               <Wrench v-else class="size-2.5" />
               {{ isLlm(item) ? 'LLM' : '工具' }}
             </Badge>
+            <Badge
+              v-if="item.step.source === 'mcp'"
+              variant="outline"
+              class="shrink-0 border-primary/30 px-1 py-0 text-[9px] text-primary"
+            >
+              MCP{{ item.step.server_name ? ` · ${item.step.server_name}` : '' }}
+            </Badge>
             <span class="min-w-0 flex-1 truncate">
               <span class="font-medium text-foreground">
                 {{ item.step.name || (isLlm(item) ? '模型决策' : '工具执行') }}
@@ -350,7 +357,13 @@ watch(
               处理中
             </span>
             <Check v-else class="size-3.5 shrink-0 text-green-600 dark:text-green-400" />
-            <span v-if="item.gapS" class="shrink-0 text-[10px] text-muted-foreground/60">
+            <span
+              v-if="item.step.duration_ms > 0"
+              class="shrink-0 text-[10px] tabular-nums text-muted-foreground/60"
+            >
+              {{ item.step.duration_ms }}ms
+            </span>
+            <span v-else-if="item.gapS" class="shrink-0 text-[10px] text-muted-foreground/60">
               {{ item.gapS }}
             </span>
           </div>
@@ -376,12 +389,23 @@ watch(
 
     <!-- Footer -->
     <div
-      class="flex shrink-0 items-center justify-between border-t border-border px-4 py-2.5 text-xs"
+      class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2.5 text-xs"
     >
-      <span class="text-muted-foreground">Agent 模式</span>
-      <Badge :variant="chat.useAgentMode ? 'default' : 'secondary'">
-        {{ chat.useAgentMode ? '开启' : '纯 RAG' }}
-      </Badge>
+      <div class="flex items-center gap-2">
+        <span class="text-muted-foreground">Agent 模式</span>
+        <Badge :variant="chat.useAgentMode ? 'default' : 'secondary'">
+          {{ chat.useAgentMode ? '开启' : '纯 RAG' }}
+        </Badge>
+      </div>
+      <span
+        v-if="effectiveMsg?.usage?.total_tokens"
+        class="text-[11px] tabular-nums text-muted-foreground"
+      >
+        {{ effectiveMsg.usage.total_tokens.toLocaleString() }} tokens
+        <template v-if="effectiveMsg.usage.ttft_ms">
+          · TTFT {{ effectiveMsg.usage.ttft_ms }}ms
+        </template>
+      </span>
     </div>
 
     <!-- Step Detail Dialog -->
@@ -394,9 +418,22 @@ watch(
               <Wrench v-else class="size-3" />
               {{ isLlm(detail) ? 'LLM 决策' : '工具执行' }}
             </Badge>
+            <Badge
+              v-if="detail.step.source === 'mcp'"
+              variant="outline"
+              class="border-primary/30 text-[10px] text-primary"
+            >
+              MCP{{ detail.step.server_name ? ` · ${detail.step.server_name}` : '' }}
+            </Badge>
             <DialogTitle class="truncate text-sm">
               {{ detail.step.name || '步骤' }} #{{ detail.step.step }}
             </DialogTitle>
+            <span
+              v-if="detail.step.duration_ms > 0"
+              class="shrink-0 text-[11px] tabular-nums text-muted-foreground"
+            >
+              {{ detail.step.duration_ms }}ms
+            </span>
             <span v-if="detail.timeStr" class="ml-auto shrink-0 text-[11px] text-muted-foreground">
               {{ detail.timeStr }}
             </span>

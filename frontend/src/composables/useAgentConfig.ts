@@ -32,13 +32,29 @@ export const SECTION_KEYS: Record<SectionKey, string[]> = {
     'embedding_api_base',
     'embedding_download_provider',
   ],
-  retrieval: ['top_k', 'score_threshold', 'chunk_size', 'chunk_overlap'],
+  retrieval: [
+    'retrieval_mode',
+    'top_k',
+    'score_threshold',
+    'rrf_vector_weight',
+    'rrf_keyword_weight',
+    'rerank_provider',
+    'rerank_model',
+    'rerank_api_key',
+    'rerank_api_base',
+    'rerank_top_n',
+    'chunk_size',
+    'chunk_overlap',
+  ],
   agent: [
     'system_prompt',
     'enable_web_search',
     'enable_knowledge_search',
     'enable_summarize',
     'enable_time_tool',
+    'enable_mcp_tools',
+    'enable_checkpointer',
+    'enable_hitl',
     'max_tool_rounds',
   ],
 }
@@ -75,6 +91,16 @@ export const FIELD_DESC: Record<string, string> = {
     '相似度阈值（0-1）。低于该相似度的检索结果将被过滤。值过低引入噪声、过高遗漏相关信息，建议 0.3-0.5。',
   chunk_size: '文档切块时的每块字符数。过小丢失跨句上下文，过大降低检索精度，建议 500-1000。',
   chunk_overlap: '相邻块之间的重叠字符数，用于保留跨块信息，建议为块大小的 10%-20%。',
+  retrieval_mode:
+    '检索策略：混合检索（pgvector 向量 + PostgreSQL 全文 RRF 融合）/ 纯向量 / 纯关键词。',
+  rrf_vector_weight: '混合检索 RRF 融合中语义向量召回的权重系数（0.1-2.0）。',
+  rrf_keyword_weight: '混合检索 RRF 融合中 jieba 全文关键词召回的权重系数（0.1-2.0）。',
+  rerank_provider:
+    '重排引擎：关闭 / 本地 CrossEncoder（FastEmbed）/ 远程 Rerank API（如 BGE/Cohere 兼容接口）。',
+  rerank_model: '用于精排的模型名称（本地或远程服务支持的模型 ID）。',
+  rerank_api_key: '远程重排服务的 API 密钥。保存后脱敏显示，留空或掩码将保留原密钥。',
+  rerank_api_base: '远程重排服务的接口地址（例如 https://api.siliconflow.cn/v1）。',
+  rerank_top_n: '重排后保留并返回给大模型的最大片段数（1-20）。',
   system_prompt:
     '自定义 AI 助手的系统提示词，设定回复风格与行为边界。清空保存即恢复内置默认提示词。',
   enable_web_search: '是否允许 Agent 调用网页搜索工具（通过自托管 SearXNG）获取实时网络信息。',
@@ -82,6 +108,9 @@ export const FIELD_DESC: Record<string, string> = {
     '是否允许 Agent 检索企业知识库文档用于回答。关闭后 AI 无法引用上传的文档。',
   enable_summarize: '是否允许 Agent 对长文本生成摘要。',
   enable_time_tool: '是否允许 Agent 查询当前日期时间（基于服务器时区）。',
+  enable_mcp_tools: '是否允许 Agent 动态加载并调用已启用的外部 MCP 工具服务。',
+  enable_checkpointer: '启用 LangGraph PostgreSQL 状态检查点以持久化线程状态并支持 HITL 断点恢复。',
+  enable_hitl: '调用标记为「需要审批」的敏感 MCP 工具前暂停，等待用户在聊天界面批准或拒绝。',
   max_tool_rounds:
     'Agent 单轮回复中允许的最大工具调用轮次（1-10）。过大可能导致循环与响应变慢，建议 3-5。',
 }
@@ -158,6 +187,10 @@ export function useAgentConfig() {
 
   const llmHasKeyEdit = computed(() => Boolean(llmApiKey.value && !llmApiKey.value.includes('•')))
   const embHasKeyEdit = computed(() => Boolean(embApiKey.value && !embApiKey.value.includes('•')))
+  const rerankHasKeyEdit = computed(() => {
+    const val = String(config.value.rerank_api_key || '')
+    return Boolean(val && !val.includes('•'))
+  })
 
   const selectedLocalCached = computed(() => {
     if (embProvider.value !== 'local') return true
@@ -179,6 +212,7 @@ export function useAgentConfig() {
   function isModified(key: string): boolean {
     if (key === 'llm_api_key') return llmHasKeyEdit.value
     if (key === 'embedding_api_key') return embHasKeyEdit.value
+    if (key === 'rerank_api_key') return rerankHasKeyEdit.value
     if (!(key in defaults.value)) return false
     const v = config.value[key]
     if (!CLEARABLE_KEYS.has(key) && (v === '' || v === null || v === undefined)) return false
@@ -188,7 +222,7 @@ export function useAgentConfig() {
   function sectionDiffCount(section: SectionKey): number {
     let count = 0
     for (const k of SECTION_KEYS[section]) {
-      if (k === 'llm_api_key' || k === 'embedding_api_key') continue
+      if (k === 'llm_api_key' || k === 'embedding_api_key' || k === 'rerank_api_key') continue
       if (isModified(k)) count++
     }
     return count
@@ -198,6 +232,7 @@ export function useAgentConfig() {
     if (sectionDiffCount(section) > 0) return true
     if (section === 'llm') return llmHasKeyEdit.value
     if (section === 'embed') return selectedLocalNeedsDownload.value || embHasKeyEdit.value
+    if (section === 'retrieval') return rerankHasKeyEdit.value
     return false
   }
 
@@ -205,6 +240,7 @@ export function useAgentConfig() {
     if (sectionDiffCount(section) > 0) return true
     if (section === 'llm') return llmHasKeyEdit.value
     if (section === 'embed') return embHasKeyEdit.value
+    if (section === 'retrieval') return rerankHasKeyEdit.value
     return false
   }
 
@@ -214,7 +250,7 @@ export function useAgentConfig() {
 
   const canReset = computed(() =>
     Object.keys(envDefaults.value).some((k) => {
-      if (k === 'llm_api_key' || k === 'embedding_api_key') return false
+      if (k === 'llm_api_key' || k === 'embedding_api_key' || k === 'rerank_api_key') return false
       if (!(k in config.value)) return false
       const v = config.value[k]
       if (!CLEARABLE_KEYS.has(k) && (v === '' || v === null || v === undefined)) return false
@@ -224,7 +260,7 @@ export function useAgentConfig() {
 
   function sectionCanReset(section: SectionKey): boolean {
     for (const k of SECTION_KEYS[section]) {
-      if (k === 'llm_api_key' || k === 'embedding_api_key') continue
+      if (k === 'llm_api_key' || k === 'embedding_api_key' || k === 'rerank_api_key') continue
       if (envDefaults.value[k] === undefined) continue
       if (!isKeyEqual(config.value[k], envDefaults.value[k])) return true
     }
@@ -323,7 +359,7 @@ export function useAgentConfig() {
 
   async function fetchModels() {
     const keyIsMasked = llmApiKey.value.includes('•')
-    if (!keyIsMasked && !llmApiKey.value) {
+    if (llmProvider.value !== 'ollama' && !keyIsMasked && !llmApiKey.value) {
       toast.error('请先填写 API Key')
       return
     }
@@ -485,14 +521,31 @@ export function useAgentConfig() {
       await prepareLocalEmbeddingStream(
         { model: label, provider: dlProvider },
         (ev) => {
-          if (ev.stage && ev.stage !== 'downloading') {
-            embeddingStageText.value = ev.stage === 'download' ? '正在下载本地嵌入模型…' : ev.stage
-          }
-          if (typeof ev.progress === 'number') embeddingProgress.value = ev.progress
-          if (ev.status === 'ready') prepared = true
-          if (ev.status === 'error') {
+          const payload = ev.data || ev
+          if (ev.event === 'progress') {
+            if (typeof payload.message === 'string' && payload.message) {
+              embeddingStageText.value = payload.message
+            }
+            if (typeof payload.percent === 'number') {
+              embeddingProgress.value = Math.min(1, Math.max(0, payload.percent / 100))
+            }
+          } else if (ev.event === 'done') {
+            prepared = true
+            embeddingProgress.value = 1
+          } else if (ev.event === 'error') {
             prepared = false
-            throw new Error(ev.detail || '模型准备失败')
+            throw new Error(String(payload.message || payload.detail || '模型准备失败'))
+          } else {
+            if (ev.stage && ev.stage !== 'downloading') {
+              embeddingStageText.value =
+                ev.stage === 'download' ? '正在下载本地嵌入模型…' : ev.stage
+            }
+            if (typeof ev.progress === 'number') embeddingProgress.value = ev.progress
+            if (ev.status === 'ready') prepared = true
+            if (ev.status === 'error') {
+              prepared = false
+              throw new Error(ev.detail || '模型准备失败')
+            }
           }
         },
         controller.signal,
@@ -535,20 +588,40 @@ export function useAgentConfig() {
     let applied = false
     try {
       await applyLocalEmbeddingStream((ev) => {
-        if (ev.stage === 'verify') {
-          embeddingStage.value = 'verify'
-          embeddingStageText.value = ev.message || '正在校验模型…'
-        } else if (ev.stage === 'rebuild') {
-          embeddingStage.value = 'rebuild'
-          embeddingStageText.value = ev.message || '正在重建向量库…'
-        } else if (ev.stage === 'indexing') {
-          embeddingStage.value = 'indexing'
-          embeddingStageText.value = `正在重建知识库索引（${ev.done ?? 0}/${ev.total ?? 0}）…`
-          if (typeof ev.progress === 'number') embeddingProgress.value = ev.progress
-        }
-        if (ev.status === 'ok') applied = true
-        if (ev.status === 'error') {
-          throw new Error(ev.detail || '索引重建失败')
+        const payload = ev.data || ev
+        if (ev.event === 'progress') {
+          const stage = String(payload.stage || '')
+          if (stage === 'queued' || stage === 'start') {
+            embeddingStage.value = 'verify'
+            embeddingStageText.value = '正在准备重建知识库索引…'
+          } else if (stage === 'reindexing') {
+            embeddingStage.value = 'indexing'
+            embeddingStageText.value = `正在重建知识库索引（${payload.done ?? 0}/${payload.total ?? 0}）…`
+            if (typeof payload.progress === 'number') {
+              embeddingProgress.value = Math.min(1, Math.max(0, payload.progress / 100))
+            }
+          }
+        } else if (ev.event === 'done') {
+          applied = true
+          embeddingProgress.value = 1
+        } else if (ev.event === 'error') {
+          throw new Error(String(payload.message || payload.detail || '索引重建失败'))
+        } else {
+          if (ev.stage === 'verify') {
+            embeddingStage.value = 'verify'
+            embeddingStageText.value = ev.message || '正在校验模型…'
+          } else if (ev.stage === 'rebuild') {
+            embeddingStage.value = 'rebuild'
+            embeddingStageText.value = ev.message || '正在重建向量库…'
+          } else if (ev.stage === 'indexing') {
+            embeddingStage.value = 'indexing'
+            embeddingStageText.value = `正在重建知识库索引（${ev.done ?? 0}/${ev.total ?? 0}）…`
+            if (typeof ev.progress === 'number') embeddingProgress.value = ev.progress
+          }
+          if (ev.status === 'ok') applied = true
+          if (ev.status === 'error') {
+            throw new Error(ev.detail || '索引重建失败')
+          }
         }
       }, controller.signal)
     } catch (err) {
@@ -655,7 +728,7 @@ export function useAgentConfig() {
     resettingSection.value = section
     const diff: AgentConfigMap = {}
     for (const k of SECTION_KEYS[section]) {
-      if (k === 'llm_api_key' || k === 'embedding_api_key') continue
+      if (k === 'llm_api_key' || k === 'embedding_api_key' || k === 'rerank_api_key') continue
       const def = envDefaults.value[k]
       if (def === undefined) continue
       if (!isKeyEqual(config.value[k], def)) diff[k] = def

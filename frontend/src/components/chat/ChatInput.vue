@@ -1,29 +1,43 @@
 <script setup lang="ts">
-import { nextTick, ref, useTemplateRef } from 'vue'
-import { ArrowUp, BookOpen, Sparkles, Square } from '@lucide/vue'
+import { computed, nextTick, ref, useTemplateRef } from 'vue'
+import { ArrowUp, BookOpen, Database, Sparkles, Square } from '@lucide/vue'
+import type { KnowledgeBase } from '@/types'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 
 interface Props {
   disabled?: boolean
   isStreaming?: boolean
   agentMode?: boolean
+  knowledgeBases?: KnowledgeBase[]
+  selectedKbIds?: string[]
 }
 
 const props = withDefaults(defineProps<Props>(), {
   disabled: false,
   isStreaming: false,
   agentMode: undefined,
+  knowledgeBases: () => [],
+  selectedKbIds: () => [],
 })
 
 const emit = defineEmits<{
   send: [message: string]
   stop: []
   toggleAgentMode: []
+  toggleKb: [kbId: string]
+  clearKbs: []
 }>()
 
 const input = ref('')
 const isFocused = ref(false)
 const textareaRef = useTemplateRef<HTMLTextAreaElement>('textareaRef')
+
+const kbButtonLabel = computed(() => {
+  if (!props.selectedKbIds.length) return '全部知识库'
+  return `知识库 (${props.selectedKbIds.length})`
+})
 
 function adjustHeight() {
   const el = textareaRef.value
@@ -80,7 +94,7 @@ function handleKeydown(event: KeyboardEvent) {
         />
 
         <div class="mt-1.5 flex items-center justify-between gap-2">
-          <div class="flex min-w-0 items-center gap-2.5">
+          <div class="flex min-w-0 flex-wrap items-center gap-2">
             <button
               v-if="props.agentMode !== undefined"
               type="button"
@@ -97,6 +111,57 @@ function handleKeydown(event: KeyboardEvent) {
               <BookOpen v-else class="size-3.5 shrink-0" />
               <span>{{ props.agentMode ? 'Agent 模式' : '纯 RAG 模式' }}</span>
             </button>
+
+            <Popover v-if="props.knowledgeBases.length > 0">
+              <PopoverTrigger as-child>
+                <button
+                  type="button"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors"
+                  :class="
+                    props.selectedKbIds.length > 0
+                      ? 'bg-primary/10 text-primary hover:bg-primary/15'
+                      : 'bg-muted/70 text-muted-foreground hover:bg-muted hover:text-foreground'
+                  "
+                  title="选择检索知识库范围"
+                >
+                  <Database class="size-3.5 shrink-0" />
+                  <span>{{ kbButtonLabel }}</span>
+                </button>
+              </PopoverTrigger>
+              <PopoverContent align="start" class="w-64 p-2 space-y-1">
+                <div class="flex items-center justify-between px-2 py-1">
+                  <span class="text-xs font-medium text-foreground">知识库范围</span>
+                  <button
+                    v-if="props.selectedKbIds.length > 0"
+                    type="button"
+                    class="cursor-pointer text-[11px] text-primary hover:underline"
+                    @click="emit('clearKbs')"
+                  >
+                    全部
+                  </button>
+                </div>
+                <div class="max-h-56 overflow-y-auto space-y-0.5">
+                  <label
+                    v-for="kb in props.knowledgeBases"
+                    :key="kb.id"
+                    class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-accent"
+                  >
+                    <Checkbox
+                      :model-value="props.selectedKbIds.includes(kb.id)"
+                      @update:model-value="emit('toggleKb', kb.id)"
+                    />
+                    <span class="min-w-0 flex-1 truncate text-foreground">{{ kb.name }}</span>
+                    <span class="shrink-0 text-[10px] tabular-nums text-muted-foreground">
+                      {{ kb.doc_count }}
+                    </span>
+                  </label>
+                </div>
+                <p class="px-2 pt-1 text-[10px] text-muted-foreground">
+                  不勾选时默认检索全部有权限的知识库
+                </p>
+              </PopoverContent>
+            </Popover>
+
             <span class="hidden text-[11px] text-muted-foreground/60 sm:inline">
               Enter 发送 · Shift+Enter 换行
             </span>
