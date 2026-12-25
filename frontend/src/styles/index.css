@@ -1,66 +1,72 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&display=swap');
 @import 'tailwindcss';
 @import 'tw-animate-css';
 
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --background: hsl(0 0% 100%);
-  --foreground: hsl(240 10% 3.9%);
-  --card: hsl(0 0% 100%);
-  --card-foreground: hsl(240 10% 3.9%);
-  --popover: hsl(0 0% 100%);
-  --popover-foreground: hsl(240 10% 3.9%);
-  --primary: hsl(221.2 83.2% 53.3%);
-  --primary-foreground: hsl(210 40% 98%);
-  --secondary: hsl(210 40% 96.1%);
-  --secondary-foreground: hsl(222.2 47.4% 11.2%);
-  --muted: hsl(210 40% 96.1%);
-  --muted-foreground: hsl(215.4 16.3% 46.9%);
-  --accent: hsl(210 40% 96.1%);
-  --accent-foreground: hsl(222.2 47.4% 11.2%);
-  --destructive: hsl(0 84.2% 60.2%);
-  --destructive-foreground: hsl(210 40% 98%);
-  --border: hsl(214.3 31.8% 91.4%);
-  --input: hsl(214.3 31.8% 91.4%);
-  --ring: hsl(221.2 83.2% 53.3%);
-  --radius: 0.625rem;
-  --sidebar: hsl(220 14.3% 95.9%);
-  --sidebar-foreground: hsl(240 10% 3.9%);
-  --sidebar-muted: hsl(220 14.3% 90%);
-  --sidebar-accent: hsl(220 14.3% 90%);
-  --sidebar-accent-foreground: hsl(240 10% 3.9%);
-  --sidebar-border: hsl(214.3 31.8% 91.4%);
-  --sidebar-ring: hsl(221.2 83.2% 53.3%);
+  --background: #ffffff;
+  --foreground: #171717;
+  --card: #ffffff;
+  --card-foreground: #171717;
+  --popover: #ffffff;
+  --popover-foreground: #171717;
+  --primary: #141413;
+  --primary-foreground: #ffffff;
+  --secondary: #f3f3f1;
+  --secondary-foreground: #171717;
+  --muted: #f3f3f1;
+  --muted-foreground: #6f6f6b;
+  --accent: #ecece9;
+  --accent-foreground: #171717;
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --border: #e8e8e5;
+  --input: #e5e5e2;
+  --ring: #171717;
+  --radius: 0.75rem;
+  --sidebar: #f8f8f7;
+  --sidebar-foreground: #171717;
+  --sidebar-muted: #f0f0ed;
+  --sidebar-accent: #ebebe8;
+  --sidebar-accent-foreground: #171717;
+  --sidebar-border: #eaeae7;
+  --sidebar-ring: #171717;
+  --surface-canvas: #f4f4f2;
+  --surface-pill: #efefed;
+  --surface-subtle: #fafaf9;
 }
 
 .dark {
-  --background: hsl(240 10% 3.9%);
-  --foreground: hsl(0 0% 98%);
-  --card: hsl(240 10% 5.9%);
-  --card-foreground: hsl(0 0% 98%);
-  --popover: hsl(240 10% 6.9%);
-  --popover-foreground: hsl(0 0% 98%);
-  --primary: hsl(217.2 91.2% 59.8%);
-  --primary-foreground: hsl(222.2 47.4% 11.2%);
-  --secondary: hsl(240 3.7% 15.9%);
-  --secondary-foreground: hsl(0 0% 98%);
-  --muted: hsl(240 3.7% 15.9%);
-  --muted-foreground: hsl(240 5% 64.9%);
-  --accent: hsl(240 3.7% 15.9%);
-  --accent-foreground: hsl(0 0% 98%);
-  --destructive: hsl(0 62.8% 45%);
-  --destructive-foreground: hsl(0 0% 98%);
-  --border: hsl(240 3.7% 15.9%);
-  --input: hsl(240 3.7% 15.9%);
-  --ring: hsl(217.2 91.2% 59.8%);
-  --sidebar: hsl(240 5.9% 10%);
-  --sidebar-foreground: hsl(0 0% 98%);
-  --sidebar-muted: hsl(240 5.9% 15%);
-  --sidebar-accent: hsl(240 5.9% 15%);
-  --sidebar-accent-foreground: hsl(0 0% 98%);
-  --sidebar-border: hsl(240 3.7% 15.9%);
-  --sidebar-ring: hsl(217.2 91.2% 59.8%);
+  --background: #111110;
+  --foreground: #f4f4f2;
+  --card: #171716;
+  --card-foreground: #f4f4f2;
+  --popover: #1b1b19;
+  --popover-foreground: #f4f4f2;
+  --primary: #f5f5f3;
+  --primary-foreground: #141413;
+  --secondary: #1f1f1d;
+  --secondary-foreground: #f4f4f2;
+  --muted: #1f1f1d;
+  --muted-foreground: #9a9a94;
+  --accent: #262624;
+  --accent-foreground: #f4f4f2;
+  --destructive: #ef4444;
+  --destructive-foreground: #ffffff;
+  --border: #282826;
+  --input: #2c2c29;
+  --ring: #d4d4d0;
+  --sidebar: #161615;
+  --sidebar-foreground: #f4f4f2;
+  --sidebar-muted: #20201e;
+  --sidebar-accent: #242422;
+  --sidebar-accent-foreground: #f4f4f2;
+  --sidebar-border: #242422;
+  --sidebar-ring: #d4d4d0;
+  --surface-canvas: #0c0c0b;
+  --surface-pill: #1f1f1d;
+  --surface-subtle: #141413;
 }
 
 @theme inline {
@@ -90,13 +96,17 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  --color-surface-canvas: var(--surface-canvas);
+  --color-surface-pill: var(--surface-pill);
+  --color-surface-subtle: var(--surface-subtle);
 
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
 
-  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-sans:
+    'Inter', 'Noto Sans SC', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
   --animate-fade-in: fade-in 0.25s ease-out;
@@ -572,4 +582,80 @@ textarea::-webkit-scrollbar-thumb:hover {
 .drawer-right-leave-to {
   opacity: 0;
   transform: translateX(20px);
+}
+
+/* CodeMirror 6 wrapper & {{variable}} pill decoration */
+.cm-prompt-editor .cm-editor {
+  @apply bg-transparent text-[13.5px] leading-[1.7] text-foreground outline-none;
+  font-family: var(--font-sans);
+}
+.cm-prompt-editor .cm-editor.cm-focused {
+  @apply outline-none;
+}
+.cm-prompt-editor .cm-scroller {
+  @apply overflow-auto p-4 font-sans;
+}
+.cm-prompt-editor .cm-content {
+  @apply min-h-[320px] p-0 caret-foreground;
+}
+.cm-prompt-editor .cm-line {
+  @apply px-0;
+}
+.cm-prompt-editor .cm-cursor {
+  @apply border-l-foreground;
+}
+.cm-prompt-editor .cm-selectionBackground,
+.cm-prompt-editor .cm-editor.cm-focused .cm-selectionBackground {
+  @apply bg-foreground/12;
+}
+.cm-prompt-editor .cm-var-pill {
+  @apply mx-0.5 inline rounded-md border border-border bg-secondary px-1.5 py-0.5 font-mono text-[12px] font-medium text-foreground;
+}
+.cm-prompt-editor .cm-placeholder {
+  @apply text-muted-foreground/70;
+}
+
+/* Tiptap v3 editorial paper canvas */
+.tiptap-canvas .ProseMirror {
+  @apply min-h-[420px] text-[14.5px] leading-[1.75] text-foreground outline-none;
+}
+.tiptap-canvas .ProseMirror p {
+  @apply my-3 first:mt-0 last:mb-0;
+}
+.tiptap-canvas .ProseMirror h1 {
+  @apply mt-6 mb-3 text-xl font-semibold tracking-tight text-foreground first:mt-0;
+}
+.tiptap-canvas .ProseMirror h2 {
+  @apply mt-5 mb-2.5 text-[16.5px] font-semibold tracking-tight text-foreground first:mt-0;
+}
+.tiptap-canvas .ProseMirror h3 {
+  @apply mt-4 mb-2 text-[14.5px] font-semibold text-foreground first:mt-0;
+}
+.tiptap-canvas .ProseMirror ul {
+  @apply my-3 list-disc space-y-1.5 pl-5 marker:text-muted-foreground;
+}
+.tiptap-canvas .ProseMirror ol {
+  @apply my-3 list-decimal space-y-1.5 pl-5 marker:text-muted-foreground;
+}
+.tiptap-canvas .ProseMirror blockquote {
+  @apply my-3 border-l-2 border-border pl-4 text-muted-foreground;
+}
+.tiptap-canvas .ProseMirror table {
+  @apply my-5 w-full border-collapse text-[13.5px];
+}
+.tiptap-canvas .ProseMirror th {
+  @apply border-b border-border px-2.5 py-2.5 text-left font-semibold text-foreground first:pl-0 last:pr-0;
+}
+.tiptap-canvas .ProseMirror td {
+  @apply border-b border-border/70 px-2.5 py-3 align-top text-foreground/90 first:pl-0 last:pr-0;
+}
+.tiptap-canvas .ProseMirror tr:last-child td {
+  @apply border-b-0;
+}
+.tiptap-canvas .ProseMirror .selectedCell {
+  @apply bg-secondary/70;
+}
+.tiptap-canvas .ProseMirror p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  @apply pointer-events-none float-left h-0 text-muted-foreground/60;
 }

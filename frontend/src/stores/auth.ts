@@ -26,11 +26,17 @@ export const useAuthStore = defineStore('auth', () => {
   const token = ref(getStoredToken())
   const user = ref<UserInfo | null>(null)
   const showLogoutOverlay = ref(false)
+  const previewMemberMode = ref(false)
 
   const isLoggedIn = computed(() => !!token.value && !!user.value)
   const isAdmin = computed(() => user.value?.role === 'admin' || user.value?.role === 'super_admin')
   const isSuperAdmin = computed(() => user.value?.role === 'super_admin')
+  const effectiveIsAdmin = computed(() => isAdmin.value && !previewMemberMode.value)
   const permissions = computed(() => user.value?.permissions ?? [])
+
+  function togglePerspective() {
+    previewMemberMode.value = !previewMemberMode.value
+  }
 
   function hasPermission(perm: string) {
     if (isSuperAdmin.value) return true
@@ -57,6 +63,10 @@ export const useAuthStore = defineStore('auth', () => {
       hasPermission('agent.config') ||
       hasPermission('mcp.manage') ||
       hasPermission('audit.view') ||
+      hasPermission('prompts.manage') ||
+      hasPermission('apikeys.manage') ||
+      hasPermission('batches.view') ||
+      hasPermission('evals.manage') ||
       hasGroupPermission('knowledge') ||
       hasGroupPermission('documents') ||
       hasGroupPermission('users') ||
@@ -66,12 +76,14 @@ export const useAuthStore = defineStore('auth', () => {
   function setAuth(t: string, u: UserInfo, refreshToken?: string) {
     token.value = t
     user.value = u
+    previewMemberMode.value = false
     setStoredTokens(t, refreshToken)
   }
 
   function clearAuth() {
     token.value = ''
     user.value = null
+    previewMemberMode.value = false
     clearStoredTokens()
   }
 
@@ -166,6 +178,9 @@ export const useAuthStore = defineStore('auth', () => {
     isLoggedIn,
     isAdmin,
     isSuperAdmin,
+    previewMemberMode,
+    effectiveIsAdmin,
+    togglePerspective,
     permissions,
     hasAnyAdminAccess,
     hasPermission,

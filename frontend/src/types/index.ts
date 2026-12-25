@@ -20,15 +20,25 @@ export interface ApprovalPayload {
   tools: ApprovalToolCall[]
 }
 
+export interface MessageHitl {
+  tool: string
+  title: string
+  summary: string
+  payload: Record<string, string>
+  status: 'pending' | 'approved' | 'rejected'
+}
+
 export interface Message {
   id: string
   role: 'user' | 'assistant' | 'system'
   content: string
+  model?: string
   timestamp: Date
   sources?: Source[]
   steps?: AgentStep[]
   reasoning?: string
   usage?: TokenUsage
+  hitl?: MessageHitl | null
   pendingApproval?: ApprovalPayload | null
   backendId?: number
   status?: 'streaming' | 'done' | 'stopped' | 'error'
@@ -67,6 +77,8 @@ export interface Conversation {
   messages: Message[]
   mode?: 'agent' | 'rag'
   kb_ids?: string[]
+  folder_id?: string | null
+  prompt_id?: string | null
   createdAt: Date
   updatedAt: Date
 }
@@ -77,6 +89,8 @@ export interface ChatRequest {
   use_agent?: boolean
   mode?: 'agent' | 'rag'
   kb_ids?: string[]
+  folder_id?: string | null
+  prompt_id?: string | null
 }
 
 export interface ChatResponse {
@@ -96,6 +110,8 @@ export interface ChatSuggestion {
 
 export interface ConversationSummaryItem {
   conversation_id: string
+  folder_id?: string | null
+  prompt_id?: string | null
   title: string
   mode?: 'agent' | 'rag'
   kb_ids?: string[]
@@ -105,10 +121,12 @@ export interface ConversationSummaryItem {
 export interface ConversationMessageDTO {
   id: number
   role: string
+  model?: string
   content: string
   reasoning?: string
   sources?: Source[]
   steps?: AgentStep[]
+  hitl?: MessageHitl | null
   usage?: TokenUsage
   metadata?: string
   timestamp: string
@@ -135,7 +153,7 @@ export interface KnowledgeBase {
   id: string
   name: string
   description: string
-  visibility: 'public' | 'restricted'
+  visibility: 'public' | 'department' | 'private' | 'restricted'
   chunk_size: number
   chunk_overlap: number
   embedding_model: string
@@ -163,6 +181,8 @@ export interface RetrievalHit {
   score: number
   vec_score: number
   lex_score: number
+  vector_score?: number
+  bm25_score?: number
   rrf_score: number
   rerank_score?: number | null
   match_type: string
@@ -235,6 +255,9 @@ export interface UserInfo {
   username: string
   role: string
   display_name: string
+  department?: string
+  tokens_30d?: number
+  last_login_at?: string | null
   created_at: string
   employee_id?: string | null
   avatar_url?: string
@@ -361,6 +384,8 @@ export interface McpServer {
   enabled: boolean
   require_approval: boolean
   timeout_seconds: number
+  latency_ms?: number
+  hitl_tools?: string[]
   cached_tools: McpToolInfo[]
   last_status: string
   last_error: string
@@ -378,11 +403,14 @@ export interface McpServerPayload {
   enabled: boolean
   require_approval: boolean
   timeout_seconds: number
+  hitl_tools?: string[]
+  cached_tools?: McpToolInfo[]
 }
 
 export interface McpTestResult {
   ok: boolean
   error?: string
+  latency_ms?: number
   tools: McpToolInfo[]
 }
 
@@ -450,4 +478,308 @@ export interface PaginatedResponse<T> {
   page: number
   page_size: number
   items: T[]
+}
+
+export interface ConversationFolder {
+  id: string
+  name: string
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface ArtifactVersion {
+  id: number
+  version: number
+  label: string
+  author: string
+  content_html: string
+  content_markdown: string
+  created_at: string
+}
+
+export interface CanvasArtifact {
+  id: string
+  conversation_id?: string | null
+  title: string
+  content_html: string
+  content_markdown: string
+  active_version: number
+  kb_saved_doc_id?: string | null
+  created_at: string
+  updated_at: string
+  versions: ArtifactVersion[]
+}
+
+export interface PromptModelConfig {
+  model: string
+  format: 'text' | 'json_object' | 'json_schema'
+  tool_choice: string
+  temperature: number
+  max_tokens: number
+  top_p: number
+  store: boolean
+}
+
+export interface PromptToolBinding {
+  id: string
+  type: 'kb' | 'web' | 'mcp'
+  name: string
+  description: string
+}
+
+export interface PromptVersionItem {
+  id: number
+  version: number
+  status: string
+  author: string
+  note: string
+  system_message: string
+  variables: string[]
+  model_config: Partial<PromptModelConfig>
+  tools: PromptToolBinding[]
+  saved_at: string
+}
+
+export interface PromptTemplate {
+  id: string
+  name: string
+  category: string
+  description: string
+  owner_id?: string | null
+  author: string
+  visibility: string
+  status: 'draft' | 'published' | string
+  current_version: number
+  system_message: string
+  variables: string[]
+  variable_values: Record<string, string>
+  model_config: PromptModelConfig
+  tools: PromptToolBinding[]
+  updated_at: string
+  created_at: string
+  versions: PromptVersionItem[]
+}
+
+export interface PromptOptimizeResult {
+  prompt_id: string
+  suggestions: string[]
+  diff_preview: string
+  optimized_system_message: string
+}
+
+export interface AgentProfile {
+  id: string
+  name: string
+  role_label: string
+  description: string
+  model: string
+  temperature: number
+  max_rounds: number
+  retrieval_mode: 'hybrid' | 'vector' | 'keyword' | string
+  top_k: number
+  rrf_k: number
+  vector_weight?: number
+  use_rerank: boolean
+  rerank_model?: string
+  system_prompt: string
+  kb_ids: string[]
+  mcp_ids: string[]
+  tools?: string[]
+  hitl_tools?: string[]
+  visibility?: string
+  require_hitl: boolean
+  status: 'active' | 'draft' | string
+  is_default: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface ApiKeyItem {
+  id: string
+  name: string
+  key_prefix: string
+  scopes: string[]
+  rate_limit_rpm: number
+  status: 'active' | 'revoked' | string
+  created_by: string
+  expires_at?: string | null
+  last_used_at?: string | null
+  revoked_at?: string | null
+  created_at: string
+  raw_key?: string
+}
+
+export interface BackgroundJobItem {
+  id: string
+  job_type: 'doc_ingest' | 'embedding_reindex' | 'eval_run' | string
+  name: string
+  status: 'queued' | 'running' | 'completed' | 'failed' | string
+  progress: number
+  processed: number
+  total: number
+  target_id: string
+  triggered_by: string
+  logs: string[]
+  error_message: string
+  duration_label: string
+  started_at?: string | null
+  finished_at?: string | null
+  created_at: string
+}
+
+export interface EvalCaseSpec {
+  category: string
+  input: string
+  expected: string
+}
+
+export interface EvalDataset {
+  id: string
+  name: string
+  description: string
+  case_count: number
+  cases: EvalCaseSpec[]
+  created_by: string
+  created_at: string
+  updated_at: string
+}
+
+export interface EvalMetricAxis {
+  label: string
+  baseline: number
+  candidate: number
+}
+
+export interface EvalCaseResult {
+  id: string
+  category: string
+  input: string
+  expected: string
+  output_a: string
+  output_b: string
+  score_a: number
+  score_b: number
+  groundedness_a?: number
+  groundedness_b?: number
+  rationale: string
+}
+
+export interface EvalRunItem {
+  id: string
+  name: string
+  dataset_id?: string | null
+  dataset_name: string
+  baseline_label: string
+  candidate_label: string
+  status: string
+  pass_rate_a: number
+  pass_rate_b: number
+  avg_latency_a: number
+  avg_latency_b: number
+  metrics: EvalMetricAxis[]
+  cases: EvalCaseResult[]
+  created_by: string
+  created_at: string
+  finished_at?: string | null
+}
+
+export interface UsageDailyPoint {
+  date: string
+  full_date: string
+  input_tokens: number
+  output_tokens: number
+  cost_usd: number
+  ttft_ms: number
+  p95_ms: number
+  requests: number
+}
+
+export interface UsageByModelItem {
+  name: string
+  tokens: number
+  requests: number
+  cost_usd: number
+}
+
+export interface UsageByUserItem {
+  username: string
+  display_name?: string
+  department?: string
+  last_active_at?: string
+  requests: number
+  total_tokens: number
+  avg_latency_ms: number
+  cost_usd: number
+}
+
+export interface UsageStatsResponse {
+  days: number
+  total_tokens: number
+  total_input_tokens: number
+  total_output_tokens: number
+  total_requests: number
+  avg_ttft_ms: number
+  total_cost_usd: number
+  daily: UsageDailyPoint[]
+  by_model: UsageByModelItem[]
+  by_user: UsageByUserItem[]
+}
+
+export interface TraceSpan {
+  name: string
+  startMs?: number
+  durationMs?: number
+  start_ms?: number
+  duration_ms?: number
+  meta?: string
+}
+
+export interface TraceItem {
+  id: string
+  raw_id: number
+  timestamp: string
+  username: string
+  conversation_id?: string | null
+  prompt_id?: string | null
+  mode: string
+  model: string
+  status: 'ok' | 'interrupted' | 'error' | string
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  ttft_ms: number
+  latency_ms: number
+  tool_calls_count: number
+  query_preview: string
+  error_message: string
+  trace_detail: {
+    spans?: TraceSpan[]
+    [key: string]: unknown
+  }
+}
+
+export interface WorkspaceItem {
+  id: string
+  name: string
+  slug: string
+  monthly_token_quota: number
+  sso_conflict_enabled: boolean
+  fernet_mask_enabled: boolean
+  hitl_enforced: boolean
+  is_default: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface WorkspaceQuota {
+  used_tokens_30d: number
+  monthly_token_quota: number
+  percent: number
+}
+
+export interface WorkspacesPayload {
+  active_workspace_id: string
+  items: WorkspaceItem[]
+  quota: WorkspaceQuota
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlertTriangle, Loader2, LogOut } from '@lucide/vue'
+import { AlertTriangle, LogOut } from '@lucide/vue'
 import { useThemeStore } from '@/stores/theme'
 import { useAuthStore } from '@/stores/auth'
 import { onAuthExpired, onStaleSession } from '@/api/client'
@@ -23,20 +23,9 @@ const router = useRouter()
 
 const showStaleDialog = ref(false)
 const staleMessage = ref('该账户已在别处登录，请重新登录')
-const routeTransitionMsg = ref('')
 
 let unsubStale: (() => void) | null = null
 let unsubExpired: (() => void) | null = null
-let unsubBeforeEach: (() => void) | null = null
-let unsubAfterEach: (() => void) | null = null
-let transitionTimer: ReturnType<typeof setTimeout> | null = null
-
-function clearTransitionTimer() {
-  if (transitionTimer) {
-    clearTimeout(transitionTimer)
-    transitionTimer = null
-  }
-}
 
 function onStaleConfirm() {
   showStaleDialog.value = false
@@ -60,42 +49,11 @@ onMounted(async () => {
   })
 
   await auth.init()
-
-  unsubBeforeEach = router.beforeEach((to, from) => {
-    clearTransitionTimer()
-    if (to.path === '/login' || from.path === '/login') {
-      routeTransitionMsg.value = ''
-      return true
-    }
-    const fromAdmin = from.path.startsWith('/admin')
-    const toAdmin = to.path.startsWith('/admin')
-    if (fromAdmin && !toAdmin) {
-      routeTransitionMsg.value = '正在进入对话页面'
-    } else if (!fromAdmin && toAdmin) {
-      routeTransitionMsg.value = '正在进入管理后台'
-    } else {
-      routeTransitionMsg.value = ''
-    }
-    return true
-  })
-
-  unsubAfterEach = router.afterEach(() => {
-    clearTransitionTimer()
-    if (routeTransitionMsg.value) {
-      transitionTimer = setTimeout(() => {
-        routeTransitionMsg.value = ''
-        transitionTimer = null
-      }, 350)
-    }
-  })
 })
 
 onUnmounted(() => {
-  clearTransitionTimer()
   unsubStale?.()
   unsubExpired?.()
-  unsubBeforeEach?.()
-  unsubAfterEach?.()
 })
 </script>
 
@@ -119,7 +77,7 @@ onUnmounted(() => {
             </div>
             <div>
               <AlertDialogTitle>会话已失效</AlertDialogTitle>
-              <p class="text-xs text-muted-foreground mt-0.5">{{ staleMessage }}</p>
+              <p class="mt-0.5 text-xs text-muted-foreground">{{ staleMessage }}</p>
             </div>
           </div>
           <AlertDialogDescription class="pt-2">
@@ -141,19 +99,6 @@ onUnmounted(() => {
         <div class="flex flex-col items-center gap-3">
           <LogOut class="size-7 animate-pulse text-muted-foreground" />
           <p class="text-sm text-muted-foreground">正在退出...</p>
-        </div>
-      </div>
-    </Transition>
-
-    <!-- Route transition overlay -->
-    <Transition name="fade">
-      <div
-        v-if="routeTransitionMsg"
-        class="fixed inset-0 z-[9998] flex items-center justify-center bg-background/80 backdrop-blur-sm"
-      >
-        <div class="flex flex-col items-center gap-3">
-          <Loader2 class="size-6 animate-spin text-primary" />
-          <p class="text-sm text-muted-foreground">{{ routeTransitionMsg }}</p>
         </div>
       </div>
     </Transition>

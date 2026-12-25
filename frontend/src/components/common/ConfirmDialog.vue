@@ -2,7 +2,6 @@
 import { Loader2 } from '@lucide/vue'
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -10,8 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { buttonVariants } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
 
 interface Props {
   open?: boolean
@@ -60,14 +58,14 @@ function onOpenChange(val: boolean) {
         <AlertDialogCancel :disabled="props.loading" @click="emit('cancel')">
           {{ props.cancelText }}
         </AlertDialogCancel>
-        <AlertDialogAction
+        <Button
           :disabled="props.loading"
-          :class="cn(props.destructive && buttonVariants({ variant: 'destructive' }))"
+          :variant="props.destructive ? 'destructive' : 'default'"
           @click="emit('confirm')"
         >
           <Loader2 v-if="props.loading" class="size-3.5 animate-spin" />
           {{ props.confirmText }}
-        </AlertDialogAction>
+        </Button>
       </AlertDialogFooter>
     </AlertDialogContent>
   </AlertDialog>

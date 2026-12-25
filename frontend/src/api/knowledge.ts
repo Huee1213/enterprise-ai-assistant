@@ -23,7 +23,7 @@ export async function listKnowledgeBases(adminView = false): Promise<KnowledgeBa
 export async function createKnowledgeBase(payload: {
   name: string
   description?: string
-  visibility: 'public' | 'restricted'
+  visibility: 'public' | 'department' | 'private' | 'restricted'
   chunk_size: number
   chunk_overlap: number
 }): Promise<KnowledgeBase> {
@@ -36,7 +36,7 @@ export async function updateKnowledgeBase(
   payload: {
     name?: string
     description?: string
-    visibility?: 'public' | 'restricted'
+    visibility?: 'public' | 'department' | 'private' | 'restricted'
     chunk_size?: number
     chunk_overlap?: number
   },

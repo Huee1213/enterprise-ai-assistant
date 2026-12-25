@@ -1,411 +1,475 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, ref, useTemplateRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
+import { Database, FileText, Plus, RotateCw, Search, Trash2, Upload } from '@lucide/vue'
+import { deleteDocument, uploadDocument } from '@/api/documents'
 import {
-  AlertTriangle,
-  Database,
-  FileText,
-  Lock,
-  Pencil,
-  Plus,
-  Search,
-  Trash2,
-  Users,
-} from '@lucide/vue'
-import { useAuthStore } from '@/stores/auth'
-import { useTabDirection } from '@/composables/useTabDirection'
-import { deleteKnowledgeBase, subscribeDocumentEvents } from '@/api/knowledge'
+  createKnowledgeBase,
+  deleteKnowledgeBase,
+  retryDocument,
+  testRetrieval,
+} from '@/api/knowledge'
 import {
   useDocumentsQuery,
-  useEmbeddingStatusQuery,
   useInvalidateDocuments,
   useInvalidateKnowledgeBases,
   useKnowledgeBasesQuery,
 } from '@/queries/documents'
-import type { DocumentInfo, KnowledgeBase } from '@/types'
+import { formatFileSize, formatRelativeTime } from '@/utils/format'
+import type { DocumentInfo, RetrievalHit } from '@/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import DocumentUpload from '@/components/documents/DocumentUpload.vue'
-import DocumentList from '@/components/documents/DocumentList.vue'
-import DocumentDetailDialog from '@/components/documents/DocumentDetailDialog.vue'
-import KnowledgeBaseDialog from '@/components/documents/KnowledgeBaseDialog.vue'
-import RetrievalPlayground from '@/components/documents/RetrievalPlayground.vue'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-const auth = useAuthStore()
-const canView = computed(() => auth.hasPermission('knowledge.view'))
-const canUpload = computed(() => auth.hasPermission('knowledge.upload'))
-const canManageKb = computed(() => auth.hasPermission('knowledge.manage'))
+const kbQuery = useKnowledgeBasesQuery(true)
+const invalidateKbs = useInvalidateKnowledgeBases()
+const selectedKbId = ref('')
+const docsQuery = useDocumentsQuery(true, selectedKbId)
+const invalidateDocs = useInvalidateDocuments()
 
-const activeTab = ref<'docs' | 'retrieve'>('docs')
-const tabTransition = useTabDirection(activeTab, ['docs', 'retrieve'] as const)
+const activeTab = ref('docs')
+const searchDoc = ref('')
+const uploading = ref(false)
+const fileInputRef = useTemplateRef<HTMLInputElement>('fileInputRef')
 
-const kbsQuery = useKnowledgeBasesQuery(true, canView)
-const knowledgeBases = computed(() => kbsQuery.data.value ?? [])
-const activeKbId = ref('')
+const playgroundQuery = ref('')
+const playgroundRan = ref(false)
+const testing = ref(false)
+const hits = ref<RetrievalHit[]>([])
+
+const createKbOpen = ref(false)
+const newKbName = ref('')
+const newKbDesc = ref('')
+const newKbVisibility = ref<'public' | 'department' | 'private'>('public')
+const creatingKb = ref(false)
+
+const deleteTarget = ref<{ kind: 'kb' | 'doc'; id: string; name: string } | null>(null)
+const deleting = ref(false)
+
+const knowledgeBases = computed(() => kbQuery.data.value ?? [])
+const docs = computed(() => {
+  const kw = searchDoc.value.trim().toLowerCase()
+  const list = docsQuery.data.value ?? []
+  if (!kw) return list
+  return list.filter((d) => d.filename.toLowerCase().includes(kw))
+})
 
 watch(
   knowledgeBases,
   (list) => {
     if (!list.length) {
-      activeKbId.value = ''
+      selectedKbId.value = ''
       return
     }
-    if (!activeKbId.value || !list.some((k) => k.id === activeKbId.value)) {
-      activeKbId.value = list[0].id
+    if (!selectedKbId.value || !list.some((k) => k.id === selectedKbId.value)) {
+      selectedKbId.value = list[0].id
     }
   },
   { immediate: true },
 )
 
-const activeKb = computed(() => knowledgeBases.value.find((k) => k.id === activeKbId.value) ?? null)
+function visibilityLabel(vis: string) {
+  if (vis === 'public') return '公开'
+  if (vis === 'department') return '部门'
+  if (vis === 'private') return '私有'
+  return '受限'
+}
 
-const docsQuery = useDocumentsQuery(
-  computed(() => canView.value && Boolean(activeKbId.value)),
-  activeKbId,
-)
-const embedQuery = useEmbeddingStatusQuery(true)
-const invalidateDocs = useInvalidateDocuments()
-const invalidateKbs = useInvalidateKnowledgeBases()
+function fileExt(filename: string) {
+  const idx = filename.lastIndexOf('.')
+  return idx >= 0 ? filename.slice(idx + 1).toUpperCase() : 'FILE'
+}
 
-const activeDocId = ref<string | null>(null)
-const liveProgress = ref<Record<string, Partial<DocumentInfo>>>({})
-const sseControllers = new Map<string, AbortController>()
-
-const kbDialogOpen = ref(false)
-const kbDialogTarget = ref<KnowledgeBase | null>(null)
-const kbDialogTab = ref<'settings' | 'members'>('settings')
-const confirmDeleteKb = ref<KnowledgeBase | null>(null)
-const deletingKb = ref(false)
-
-const documents = computed<DocumentInfo[]>(() =>
-  (docsQuery.data.value ?? []).map((doc) => {
-    const patch = liveProgress.value[doc.id]
-    return patch ? { ...doc, ...patch } : doc
-  }),
-)
-
-const totalChunks = computed(() =>
-  documents.value.reduce((sum, d) => sum + (d.chunk_count || 0), 0),
-)
-
-const embedNotReady = computed(() => Boolean(embedQuery.data.value && !embedQuery.data.value.ready))
-
-const embedNotReadyText = computed(() => {
-  const s = embedQuery.data.value
-  if (!s) return ''
-  if (s.reason === 'no_api_key') {
-    return '远程嵌入未配置 API Key，知识库检索与文档索引暂不可用。请前往 智能体配置 → 向量嵌入 配置。'
+function triggerUpload() {
+  if (!selectedKbId.value) {
+    toast.info('请先创建并选择知识库')
+    return
   }
-  if (s.reason === 'empty_model') {
-    return '未配置嵌入模型，知识库检索与文档索引暂不可用。请前往 智能体配置 → 向量嵌入 选择并下载模型。'
-  }
-  if (s.reason === 'unsupported_model') {
-    return `嵌入模型 ${s.model} 不受支持，知识库检索暂不可用。请前往 智能体配置 → 向量嵌入 更换模型。`
-  }
-  return `本地嵌入模型（${s.model.replace(/^local\//, '')}）尚未下载，知识库检索与文档索引暂不可用。请前往 智能体配置 → 向量嵌入 下载模型或更换供应商。`
-})
-
-const docsError = computed(() =>
-  docsQuery.error.value instanceof Error ? docsQuery.error.value.message : '',
-)
-
-function trackDocProgress(docId: string) {
-  if (sseControllers.has(docId)) return
-  const controller = new AbortController()
-  sseControllers.set(docId, controller)
-  subscribeDocumentEvents(
-    docId,
-    (ev) => {
-      const payload = ev.data
-      if (!payload) return
-      liveProgress.value = {
-        ...liveProgress.value,
-        [docId]: {
-          status: payload.status,
-          progress: payload.progress,
-          error_message: payload.error_message || '',
-          chunk_count: payload.chunk_count ?? liveProgress.value[docId]?.chunk_count,
-        },
-      }
-      if (ev.event === 'done' || payload.status === 'ready' || payload.status === 'failed') {
-        sseControllers.delete(docId)
-        void invalidateDocs()
-        void invalidateKbs()
-      }
-    },
-    controller.signal,
-  )
-    .catch(() => {
-      // ignore closed/aborted SSE stream
-    })
-    .finally(() => {
-      sseControllers.delete(docId)
-    })
+  fileInputRef.value?.click()
 }
 
-watch(
-  () => docsQuery.data.value,
-  (list) => {
-    for (const doc of list ?? []) {
-      if (doc.status === 'pending' || doc.status === 'parsing' || doc.status === 'embedding') {
-        trackDocProgress(doc.id)
-      }
-    }
-  },
-  { immediate: true },
-)
-
-onUnmounted(() => {
-  for (const ctrl of sseControllers.values()) {
-    ctrl.abort()
-  }
-  sseControllers.clear()
-})
-
-function onUploaded(docIds: string[]) {
-  for (const id of docIds) {
-    trackDocProgress(id)
-  }
-  void invalidateDocs()
-  void invalidateKbs()
-}
-
-function onRetried(docId: string) {
-  liveProgress.value = {
-    ...liveProgress.value,
-    [docId]: { status: 'pending', progress: 0, error_message: '' },
-  }
-  trackDocProgress(docId)
-  void invalidateDocs()
-}
-
-function onDeleted() {
-  void invalidateDocs()
-  void invalidateKbs()
-}
-
-function openCreateKb() {
-  kbDialogTarget.value = null
-  kbDialogTab.value = 'settings'
-  kbDialogOpen.value = true
-}
-
-function openEditKb(kb: KnowledgeBase, tab: 'settings' | 'members' = 'settings') {
-  kbDialogTarget.value = kb
-  kbDialogTab.value = tab
-  kbDialogOpen.value = true
-}
-
-function onKbSaved(saved: KnowledgeBase) {
-  activeKbId.value = saved.id
-  void invalidateKbs()
-  void invalidateDocs()
-}
-
-async function executeDeleteKb() {
-  const target = confirmDeleteKb.value
-  if (!target) return
-  deletingKb.value = true
+async function onFileSelected(ev: Event) {
+  const target = ev.target as HTMLInputElement
+  const file = target.files?.[0]
+  target.value = ''
+  if (!file || !selectedKbId.value) return
+  uploading.value = true
   try {
-    await deleteKnowledgeBase(target.id)
-    toast.success(`已删除知识库「${target.name}」`)
-    confirmDeleteKb.value = null
-    if (activeKbId.value === target.id) {
-      activeKbId.value = ''
-    }
-    await invalidateKbs()
-    await invalidateDocs()
+    await uploadDocument(file, undefined, selectedKbId.value)
+    await Promise.all([invalidateDocs(), invalidateKbs()])
+    toast.success(`已上传「${file.name}」，后台解析中`)
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '删除知识库失败')
+    toast.error(err instanceof Error ? err.message : '上传文档失败')
   } finally {
-    deletingKb.value = false
+    uploading.value = false
+  }
+}
+
+async function handleRetryDoc(doc: DocumentInfo) {
+  try {
+    await retryDocument(doc.id)
+    await invalidateDocs()
+    toast.success(`已重新提交解析：${doc.filename}`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '重试失败')
+  }
+}
+
+async function runTest() {
+  const q = playgroundQuery.value.trim()
+  if (!q || testing.value) return
+  testing.value = true
+  try {
+    const res = await testRetrieval({
+      query: q,
+      kb_ids: selectedKbId.value ? [selectedKbId.value] : undefined,
+      mode: 'hybrid',
+      top_k: 5,
+    })
+    hits.value = Array.isArray(res) ? res : []
+    playgroundRan.value = true
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '召回测试失败')
+  } finally {
+    testing.value = false
+  }
+}
+
+async function submitCreateKb() {
+  const name = newKbName.value.trim()
+  if (!name || creatingKb.value) return
+  creatingKb.value = true
+  try {
+    const created = await createKnowledgeBase({
+      name,
+      description: newKbDesc.value.trim(),
+      visibility: newKbVisibility.value,
+      chunk_size: 512,
+      chunk_overlap: 64,
+    })
+    newKbName.value = ''
+    newKbDesc.value = ''
+    createKbOpen.value = false
+    await invalidateKbs()
+    selectedKbId.value = created.id
+    toast.success(`已创建知识库「${created.name}」`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '创建知识库失败')
+  } finally {
+    creatingKb.value = false
+  }
+}
+
+function askDeleteDoc(doc: DocumentInfo) {
+  deleteTarget.value = { kind: 'doc', id: doc.id, name: doc.filename }
+}
+
+function askDeleteKb(ev: Event, id: string, name: string) {
+  ev.stopPropagation()
+  deleteTarget.value = { kind: 'kb', id, name }
+}
+
+function cancelDelete() {
+  deleteTarget.value = null
+}
+
+async function confirmDelete() {
+  if (!deleteTarget.value || deleting.value) return
+  deleting.value = true
+  try {
+    if (deleteTarget.value.kind === 'kb') {
+      await deleteKnowledgeBase(deleteTarget.value.id)
+      if (selectedKbId.value === deleteTarget.value.id) selectedKbId.value = ''
+      await Promise.all([invalidateKbs(), invalidateDocs()])
+      toast.success('已删除知识库')
+    } else {
+      await deleteDocument(deleteTarget.value.id)
+      await Promise.all([invalidateDocs(), invalidateKbs()])
+      toast.success('已删除文档')
+    }
+    deleteTarget.value = null
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '删除失败')
+  } finally {
+    deleting.value = false
   }
 }
 </script>
 
 <template>
-  <div class="mx-auto max-w-5xl space-y-5 px-4 py-5 md:px-8 md:py-6">
-    <div class="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
-      <div>
-        <h1 class="text-xl font-bold tracking-tight md:text-2xl">知识库管理</h1>
-        <p class="mt-0.5 text-sm text-muted-foreground">
-          管理多知识库权限、上传企业文档并测试混合检索效果
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-3">
-        <div v-if="canView" class="flex items-center gap-3 text-xs text-muted-foreground">
-          <span>
-            知识库：<strong class="tabular-nums text-foreground">{{
-              knowledgeBases.length
-            }}</strong>
-          </span>
-          <span>
-            文档：<strong class="tabular-nums text-foreground">{{ documents.length }}</strong>
-          </span>
-          <span>
-            文本块：<strong class="tabular-nums text-foreground">{{ totalChunks }}</strong>
-          </span>
+  <div class="h-full overflow-y-auto bg-background px-6 py-6 sm:px-10">
+    <div class="mx-auto max-w-6xl space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 class="text-xl font-semibold tracking-tight">知识库存储</h1>
+          <p class="mt-0.5 text-[13px] text-muted-foreground">
+            多知识库隔离管理、文档切片状态与混合检索召回测试
+          </p>
         </div>
-        <Button v-if="canManageKb" size="sm" @click="openCreateKb">
-          <Plus class="size-4" />
-          新建知识库
-        </Button>
-      </div>
-    </div>
-
-    <!-- Knowledge Base Selector Strip -->
-    <div v-if="canView" class="flex flex-wrap items-center gap-2">
-      <button
-        v-for="kb in knowledgeBases"
-        :key="kb.id"
-        type="button"
-        class="inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
-        :class="
-          kb.id === activeKbId
-            ? 'border-primary/50 bg-primary/10 text-primary'
-            : 'border-border bg-card text-muted-foreground hover:bg-muted/40 hover:text-foreground'
-        "
-        @click="activeKbId = kb.id"
-      >
-        <Lock v-if="kb.visibility === 'restricted'" class="size-3 shrink-0" />
-        <Database v-else class="size-3 shrink-0" />
-        <span>{{ kb.name }}</span>
-        <Badge variant="secondary" class="px-1.5 py-0 text-[10px]">
-          {{ kb.visibility === 'restricted' ? '受限' : '公开' }}
-        </Badge>
-        <span class="tabular-nums text-[10px] opacity-75">{{ kb.doc_count }}</span>
-      </button>
-
-      <div v-if="canManageKb && activeKb" class="ml-auto flex items-center gap-1">
-        <Button
-          v-if="activeKb.visibility === 'restricted'"
-          variant="outline"
-          size="xs"
-          @click="openEditKb(activeKb, 'members')"
-        >
-          <Users class="size-3" />
-          成员
-        </Button>
-        <Button variant="outline" size="xs" @click="openEditKb(activeKb, 'settings')">
-          <Pencil class="size-3" />
-          编辑
-        </Button>
-        <Button
-          variant="outline"
-          size="xs"
-          class="text-muted-foreground hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive"
-          @click="confirmDeleteKb = activeKb"
-        >
-          <Trash2 class="size-3" />
-          删除
-        </Button>
-      </div>
-    </div>
-
-    <Transition name="slide-down">
-      <Alert
-        v-if="embedNotReady"
-        class="border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
-      >
-        <AlertTriangle class="size-4 text-amber-600 dark:text-amber-400" />
-        <AlertDescription
-          class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
-        >
-          <span class="text-xs">{{ embedNotReadyText }}</span>
+        <div class="flex items-center gap-2">
           <Button
-            v-if="auth.hasPermission('agent.config')"
-            as-child
             variant="outline"
-            size="xs"
-            class="shrink-0 border-amber-500/40 hover:bg-amber-500/10"
+            size="sm"
+            class="rounded-full px-3.5 text-xs"
+            @click="createKbOpen = true"
           >
-            <router-link to="/admin/agent">前往配置</router-link>
+            <Plus class="size-3.5" />
+            新建知识库
           </Button>
-        </AlertDescription>
-      </Alert>
-    </Transition>
+          <Button
+            size="sm"
+            class="rounded-full px-4 text-xs"
+            :disabled="uploading"
+            @click="triggerUpload"
+          >
+            <Upload class="size-3.5" />
+            {{ uploading ? '上传中...' : '上传文档' }}
+          </Button>
+          <input ref="fileInputRef" type="file" class="hidden" @change="onFileSelected" />
+        </div>
+      </div>
 
-    <Tabs v-if="canView || canUpload" v-model="activeTab" class="space-y-4">
-      <TabsList class="w-fit">
-        <TabsTrigger value="docs">
-          <FileText class="size-3.5" />
-          文档管理
-        </TabsTrigger>
-        <TabsTrigger v-if="canView" value="retrieve">
-          <Search class="size-3.5" />
-          检索测试
-        </TabsTrigger>
-      </TabsList>
+      <!-- KB Cards -->
+      <div class="grid gap-3 md:grid-cols-3">
+        <div
+          v-for="kb in knowledgeBases"
+          :key="kb.id"
+          role="button"
+          tabindex="0"
+          class="group cursor-pointer rounded-2xl border p-4 text-left transition-colors"
+          :class="
+            selectedKbId === kb.id
+              ? 'border-foreground/40 bg-surface-subtle'
+              : 'border-border bg-card hover:bg-surface-subtle'
+          "
+          @click="selectedKbId = kb.id"
+          @keydown.enter="selectedKbId = kb.id"
+        >
+          <div class="flex items-center justify-between">
+            <Database class="size-4 text-muted-foreground" />
+            <div class="flex items-center gap-1.5">
+              <span
+                class="rounded-full bg-surface-pill px-2 py-0.5 text-[10.5px] text-muted-foreground"
+              >
+                {{ visibilityLabel(kb.visibility) }}
+              </span>
+              <button
+                class="rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                title="删除知识库"
+                aria-label="删除知识库"
+                @click="askDeleteKb($event, kb.id, kb.name)"
+              >
+                <Trash2 class="size-3.5" />
+              </button>
+            </div>
+          </div>
+          <p class="mt-2.5 text-sm font-semibold">{{ kb.name }}</p>
+          <p class="mt-1 line-clamp-2 text-xs text-muted-foreground">{{ kb.description }}</p>
+          <p class="mt-3 text-[11px] tabular-nums text-muted-foreground">
+            {{ kb.doc_count }} 文档 · {{ kb.chunk_count }} 切片
+          </p>
+        </div>
+      </div>
 
-      <Transition :name="tabTransition" mode="out-in">
-        <div v-if="activeTab === 'docs'" key="docs" class="space-y-5">
-          <Card v-if="canUpload" class="gap-0 overflow-hidden py-0 shadow-xs">
-            <CardHeader
-              class="border-b border-border/60 bg-muted/30 px-5 py-3.5 [.border-b]:pb-3.5"
+      <Tabs v-model="activeTab">
+        <TabsList>
+          <TabsTrigger value="docs" class="text-xs">文档列表</TabsTrigger>
+          <TabsTrigger value="playground" class="text-xs">召回测试 (Playground)</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="docs" class="mt-4 space-y-3">
+          <Input v-model="searchDoc" placeholder="搜索文件名..." class="h-9 max-w-xs text-xs" />
+          <div class="overflow-hidden rounded-2xl border border-border bg-card">
+            <table class="w-full text-left text-[13px]">
+              <thead
+                class="border-b border-border bg-surface-subtle text-[11.5px] font-medium text-muted-foreground"
+              >
+                <tr>
+                  <th class="px-4 py-3">文件名</th>
+                  <th class="px-4 py-3">格式 / 大小</th>
+                  <th class="px-4 py-3">切片数</th>
+                  <th class="px-4 py-3">状态</th>
+                  <th class="px-4 py-3 text-right">更新时间 / 操作</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-border/70">
+                <tr v-for="d in docs" :key="d.id" class="hover:bg-surface-subtle">
+                  <td class="px-4 py-3">
+                    <span class="flex items-center gap-2 font-medium">
+                      <FileText class="size-3.5 text-muted-foreground" />
+                      {{ d.filename }}
+                    </span>
+                  </td>
+                  <td class="px-4 py-3 text-xs text-muted-foreground">
+                    {{ fileExt(d.filename) }} · {{ formatFileSize(d.size) }}
+                  </td>
+                  <td class="px-4 py-3 font-mono text-xs tabular-nums">{{ d.chunk_count }}</td>
+                  <td class="px-4 py-3">
+                    <span
+                      class="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                      :class="
+                        d.status === 'ready'
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                          : d.status === 'failed'
+                            ? 'bg-destructive/10 text-destructive'
+                            : 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
+                      "
+                    >
+                      {{
+                        d.status === 'ready'
+                          ? '已就绪'
+                          : d.status === 'failed'
+                            ? '解析失败'
+                            : '向量化中'
+                      }}
+                    </span>
+                  </td>
+                  <td class="px-4 py-3 text-right">
+                    <div class="inline-flex items-center gap-1.5">
+                      <span class="text-xs text-muted-foreground">
+                        {{ formatRelativeTime(d.updated_at || d.uploaded_at) }}
+                      </span>
+                      <Button
+                        v-if="d.status === 'failed'"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="重试解析"
+                        @click="handleRetryDoc(d)"
+                      >
+                        <RotateCw class="size-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        class="text-muted-foreground hover:text-destructive"
+                        aria-label="删除文档"
+                        @click="askDeleteDoc(d)"
+                      >
+                        <Trash2 class="size-3.5" />
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+                <tr v-if="!docs.length">
+                  <td colspan="5" class="py-10 text-center text-xs text-muted-foreground">
+                    当前知识库暂无文档
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="playground" class="mt-4 space-y-4">
+          <div class="flex gap-2">
+            <Input
+              v-model="playgroundQuery"
+              placeholder="输入问题测试混合检索召回效果..."
+              class="h-9 flex-1 text-xs"
+              @keydown.enter="runTest"
+            />
+            <Button
+              size="sm"
+              class="rounded-full px-4 text-xs"
+              :disabled="testing"
+              @click="runTest"
             >
-              <CardTitle class="text-sm font-semibold">
-                上传文档{{ activeKb ? ` — ${activeKb.name}` : '' }}
-              </CardTitle>
-            </CardHeader>
-            <CardContent class="p-5">
-              <DocumentUpload
-                :kb-id="activeKbId"
-                :disabled="embedNotReady"
-                :disabled-reason="embedNotReadyText"
-                @uploaded="onUploaded"
-              />
-            </CardContent>
-          </Card>
+              <Search class="size-3.5" />
+              {{ testing ? '检索中...' : '测试召回' }}
+            </Button>
+          </div>
+          <div v-if="playgroundRan" class="space-y-3">
+            <div
+              v-for="hit in hits"
+              :key="`${hit.doc_id}-${hit.chunk_index}`"
+              class="rounded-2xl border border-border bg-card p-4"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span class="font-semibold">
+                  {{ hit.source }}
+                  <span class="font-mono text-muted-foreground">#{{ hit.chunk_index }}</span>
+                </span>
+                <div class="flex items-center gap-2 font-mono text-[10.5px] text-muted-foreground">
+                  <span class="rounded-full bg-surface-pill px-2 py-0.5 text-foreground">
+                    RRF {{ Number(hit.rrf_score ?? hit.score ?? 0).toFixed(3) }}
+                  </span>
+                  <span>Vec {{ Number(hit.vector_score ?? hit.vec_score ?? 0).toFixed(3) }}</span>
+                  <span>BM25 {{ Number(hit.bm25_score ?? hit.lex_score ?? 0).toFixed(2) }}</span>
+                </div>
+              </div>
+              <p class="mt-2 text-xs leading-relaxed text-foreground/85">{{ hit.content }}</p>
+            </div>
+            <p
+              v-if="!hits.length && !testing"
+              class="rounded-2xl border border-dashed border-border py-10 text-center text-xs text-muted-foreground"
+            >
+              未命中相关切片，请尝试其他关键词或切换知识库。
+            </p>
+          </div>
+        </TabsContent>
+      </Tabs>
+    </div>
 
-          <Card v-if="canView" class="gap-0 overflow-hidden py-0 shadow-xs">
-            <CardContent class="p-4 md:p-5">
-              <DocumentList
-                :documents="documents"
-                :loading="docsQuery.isPending.value && Boolean(activeKbId)"
-                :error="docsError"
-                @view-detail="activeDocId = $event"
-                @deleted="onDeleted"
-                @retried="onRetried"
-              />
-            </CardContent>
-          </Card>
+    <Dialog v-model:open="createKbOpen">
+      <DialogContent class="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle class="text-sm">新建知识库</DialogTitle>
+          <DialogDescription class="text-xs">创建独立隔离的向量与全文检索空间。</DialogDescription>
+        </DialogHeader>
+        <div class="space-y-3 py-2">
+          <Input v-model="newKbName" placeholder="知识库名称" class="h-9 text-sm" />
+          <Input v-model="newKbDesc" placeholder="描述信息（可选）" class="h-9 text-xs" />
+          <div class="flex gap-1.5">
+            <button
+              v-for="opt in [
+                { id: 'public', label: '公开' },
+                { id: 'department', label: '部门' },
+                { id: 'private', label: '私有' },
+              ]"
+              :key="opt.id"
+              class="rounded-full border px-3 py-1 text-xs"
+              :class="
+                newKbVisibility === opt.id
+                  ? 'border-foreground bg-foreground text-background'
+                  : 'border-border text-muted-foreground'
+              "
+              @click="newKbVisibility = opt.id as 'public' | 'department' | 'private'"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
         </div>
-
-        <div v-else key="retrieve">
-          <RetrievalPlayground :knowledge-bases="knowledgeBases" :active-kb-id="activeKbId" />
-        </div>
-      </Transition>
-    </Tabs>
-
-    <Card v-if="!canUpload && !canView" class="gap-0 py-0 shadow-xs">
-      <CardContent class="p-10 text-center">
-        <FileText class="mx-auto mb-3 size-8 text-muted-foreground/40" />
-        <p class="text-sm text-muted-foreground">你没有知识库的相关权限</p>
-        <p class="mt-1 text-xs text-muted-foreground/70">请联系系统管理员获取权限</p>
-      </CardContent>
-    </Card>
-
-    <DocumentDetailDialog :doc-id="activeDocId" @close="activeDocId = null" />
-
-    <KnowledgeBaseDialog
-      v-model:open="kbDialogOpen"
-      :kb="kbDialogTarget"
-      :initial-tab="kbDialogTab"
-      @saved="onKbSaved"
-    />
+        <DialogFooter>
+          <Button
+            size="sm"
+            class="rounded-full"
+            :disabled="!newKbName.trim() || creatingKb"
+            @click="submitCreateKb"
+          >
+            创建
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <ConfirmDialog
-      v-if="confirmDeleteKb"
-      title="删除知识库"
-      :message="`确定删除知识库「${confirmDeleteKb.name}」？其下所有文档与向量索引将被永久删除，不可恢复。`"
+      :open="!!deleteTarget"
+      :title="deleteTarget?.kind === 'kb' ? '删除知识库' : '删除文档'"
+      :message="`确定删除「${deleteTarget?.name || ''}」？`"
+      confirm-text="删除"
       destructive
-      :loading="deletingKb"
-      @confirm="executeDeleteKb"
-      @cancel="confirmDeleteKb = null"
+      :loading="deleting"
+      @confirm="confirmDelete"
+      @cancel="cancelDelete"
     />
   </div>
 </template>

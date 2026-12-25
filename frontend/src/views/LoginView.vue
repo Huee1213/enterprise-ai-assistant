@@ -35,8 +35,8 @@ let pendingLogin = { username: '', password: '' }
 
 async function navigateAfterLogin() {
   showOverlay.value = true
-  await new Promise((r) => setTimeout(r, 450))
-  await router.replace(auth.isAdmin ? '/admin' : '/')
+  await new Promise((r) => setTimeout(r, 350))
+  await router.replace('/')
 }
 
 async function handleSubmit() {
@@ -75,16 +75,20 @@ function cancelReLogin() {
   showReLoginDialog.value = false
   loading.value = false
 }
+
+function togglePassword() {
+  showPassword.value = !showPassword.value
+}
 </script>
 
 <template>
   <div
-    class="relative flex min-h-screen items-center justify-center overflow-hidden bg-muted/30 p-4 dark:bg-background"
+    class="relative flex min-h-screen items-center justify-center overflow-hidden bg-surface-subtle p-4"
   >
-    <!-- Subtle pure-CSS ambient gradient -->
+    <!-- Subtle warm-neutral ambient gradient -->
     <div
       aria-hidden="true"
-      class="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_60%_50%_at_50%_0%,hsl(221_83%_53%/0.09),transparent_70%)] dark:bg-[radial-gradient(ellipse_60%_50%_at_50%_0%,hsl(217_91%_60%/0.12),transparent_70%)]"
+      class="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_60%_50%_at_50%_0%,rgba(20,20,19,0.045),transparent_70%)] dark:bg-[radial-gradient(ellipse_60%_50%_at_50%_0%,rgba(244,244,242,0.06),transparent_70%)]"
     />
 
     <!-- Top-right theme switcher -->
@@ -99,8 +103,8 @@ function cancelReLogin() {
         class="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm"
       >
         <div class="flex flex-col items-center gap-3">
-          <CheckCircle2 class="size-10 text-green-500 animate-scale-in" />
-          <p class="text-sm font-medium text-foreground">登录成功，正在进入系统...</p>
+          <CheckCircle2 class="size-10 animate-scale-in text-emerald-600 dark:text-emerald-400" />
+          <p class="text-sm font-medium text-foreground">登录成功，正在进入工作台...</p>
         </div>
       </div>
     </Transition>
@@ -117,7 +121,7 @@ function cancelReLogin() {
             </div>
             <div>
               <AlertDialogTitle>账号已在别处登录</AlertDialogTitle>
-              <p class="text-xs text-muted-foreground mt-0.5">该账户当前已在其他设备在线</p>
+              <p class="mt-0.5 text-xs text-muted-foreground">该账户当前已在其他设备在线</p>
             </div>
           </div>
           <AlertDialogDescription class="pt-2">
@@ -132,37 +136,40 @@ function cancelReLogin() {
     </AlertDialog>
 
     <div class="relative z-10 w-full max-w-sm space-y-6">
-      <div class="text-center space-y-2 animate-fade-in-up">
+      <div class="animate-fade-in-up space-y-2 text-center">
         <div
-          class="mx-auto flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/20"
+          class="mx-auto flex size-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-xs"
         >
-          <BrandIcon class="size-6" />
+          <BrandIcon class="size-5" />
         </div>
-        <h1 class="text-2xl font-semibold tracking-tight">企业 AI 知识助手</h1>
-        <p class="text-sm text-muted-foreground">安全登录以访问企业知识库智能问答</p>
+        <h1 class="text-2xl font-semibold tracking-tight text-foreground">企业 AI 知识助手</h1>
+        <p class="text-[13px] text-muted-foreground">安全登录以访问企业知识库智能工作台</p>
       </div>
 
-      <Card class="gap-0 overflow-hidden bg-card/95 py-0 shadow-lg backdrop-blur-sm">
+      <Card class="gap-0 overflow-hidden rounded-2xl border-border bg-card py-0 shadow-xs">
         <CardHeader class="px-6 pt-6 pb-4">
-          <CardTitle class="text-base">账号登录</CardTitle>
-          <CardDescription>员工使用员工账号或工号，管理员使用管理员账号</CardDescription>
+          <CardTitle class="text-base font-semibold">账号登录</CardTitle>
+          <CardDescription class="text-xs">
+            员工使用员工账号或工号，管理员使用管理员账号
+          </CardDescription>
         </CardHeader>
         <CardContent class="px-6 pb-6">
           <form class="space-y-4" @submit.prevent="handleSubmit">
             <div class="space-y-1.5" :class="{ 'animate-shake': Boolean(error) }">
-              <Label for="login-username">用户名 / 工号</Label>
+              <Label for="login-username" class="text-xs font-medium">用户名 / 工号</Label>
               <Input
                 id="login-username"
                 v-model="username"
                 required
                 autocomplete="username"
                 placeholder="输入用户名或工号"
+                class="h-10 rounded-xl bg-surface-subtle"
                 :class="error ? 'border-destructive focus-visible:ring-destructive/30' : ''"
               />
             </div>
 
             <div class="space-y-1.5" :class="{ 'animate-shake': Boolean(error) }">
-              <Label for="login-password">密码</Label>
+              <Label for="login-password" class="text-xs font-medium">密码</Label>
               <div class="relative">
                 <Input
                   id="login-password"
@@ -171,14 +178,14 @@ function cancelReLogin() {
                   required
                   autocomplete="current-password"
                   placeholder="输入密码"
-                  class="pr-9"
+                  class="h-10 rounded-xl bg-surface-subtle pr-9"
                   :class="error ? 'border-destructive focus-visible:ring-destructive/30' : ''"
                 />
                 <button
                   type="button"
-                  class="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-muted-foreground transition-colors hover:text-foreground"
+                  class="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-muted-foreground transition-colors hover:text-foreground"
                   :aria-label="showPassword ? '隐藏密码' : '显示密码'"
-                  @click="showPassword = !showPassword"
+                  @click="togglePassword"
                 >
                   <EyeOff v-if="showPassword" class="size-4" />
                   <Eye v-else class="size-4" />
@@ -190,7 +197,7 @@ function cancelReLogin() {
               {{ error }}
             </p>
 
-            <Button type="submit" :disabled="loading" class="h-10 w-full shadow-xs">
+            <Button type="submit" :disabled="loading" class="h-10 w-full rounded-full shadow-xs">
               <Loader2 v-if="loading" class="size-4 animate-spin" />
               {{ loading ? '登录中...' : '登录' }}
             </Button>
