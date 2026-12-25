@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from httpx import AsyncClient
-from tests.conftest import login_as
 
 from app.core.security import hash_password_sync, verify_password_sync
+from tests.conftest import login_as
 
 
 def test_argon2id_hashing() -> None:

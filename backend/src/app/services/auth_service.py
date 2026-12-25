@@ -30,7 +30,7 @@ from app.models.knowledge import KnowledgeBase
 from app.models.user import User, UserSession
 
 
-def user_to_public(user: User, *, is_online: bool = False) -> dict[str, Any]:
+def user_to_public(user: User, *, is_online: bool = False, tokens_30d: int = 0) -> dict[str, Any]:
     perms = expand_permissions(user.permissions if isinstance(user.permissions, list) else [])
     return {
         "id": user.id,
@@ -41,6 +41,9 @@ def user_to_public(user: User, *, is_online: bool = False) -> dict[str, Any]:
         "employee_id": user.employee_id,
         "avatar_url": user.avatar_url or "",
         "phone": user.phone or "",
+        "department": user.department or "默认部门",
+        "tokens_30d": int(tokens_30d),
+        "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
         "is_active": bool(user.is_active),
         "is_online": is_online,
         "is_super_admin": user.role == "super_admin",
@@ -119,7 +122,14 @@ async def login(
         raise UnauthorizedError("用户名或密码错误", code="INVALID_CREDENTIALS")
 
     if not force and await redis_manager.has_active_session(user.id):
-        raise ConflictError("该账号已在别处登录，是否强制登录？", code="SESSION_CONFLICT")
+        from app.models.platform import Workspace
+
+        ws = (
+            await db.execute(select(Workspace).where(Workspace.is_default.is_(True)).limit(1))
+        ).scalar_one_or_none()
+        sso_enabled = bool(ws.sso_conflict_enabled) if ws is not None else True
+        if sso_enabled:
+            raise ConflictError("该账号已在别处登录，是否强制登录？", code="SESSION_CONFLICT")
 
     return await issue_tokens(db, user, ip_address=ip_address, user_agent=user_agent)
 
@@ -163,6 +173,7 @@ async def create_user_account(
     display_name: str = "",
     employee_id: str | None = None,
     phone: str = "",
+    department: str = "默认部门",
     avatar_url: str = "",
     permissions: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -212,6 +223,7 @@ async def create_user_account(
         employee_id=employee_id,
         avatar_url=avatar_url,
         phone=phone.strip(),
+        department=(department or "默认部门").strip()[:100],
         permissions=expand_permissions(permissions or []),
         is_active=True,
     )

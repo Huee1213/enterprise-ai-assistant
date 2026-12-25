@@ -27,6 +27,7 @@ class User(Base):
     )
     avatar_url: Mapped[str] = mapped_column(String(500), default="")
     phone: Mapped[str] = mapped_column(String(30), default="")
+    department: Mapped[str] = mapped_column(String(100), default="默认部门", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     preferences: Mapped[dict] = mapped_column(JSONBType, default=dict, nullable=False)
     permissions: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)

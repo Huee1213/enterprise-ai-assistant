@@ -23,6 +23,10 @@ PERM_ADMIN_MANAGE = "system.admins.manage"
 PERM_AGENT_CONFIG = "agent.config"
 PERM_MCP_MANAGE = "mcp.manage"
 PERM_AUDIT_VIEW = "audit.view"
+PERM_PROMPTS_MANAGE = "prompts.manage"
+PERM_APIKEYS_MANAGE = "apikeys.manage"
+PERM_BATCHES_VIEW = "batches.view"
+PERM_EVALS_MANAGE = "evals.manage"
 
 ALL_PERMISSIONS: list[str] = [
     PERM_DASHBOARD,
@@ -42,6 +46,10 @@ ALL_PERMISSIONS: list[str] = [
     PERM_AGENT_CONFIG,
     PERM_MCP_MANAGE,
     PERM_AUDIT_VIEW,
+    PERM_PROMPTS_MANAGE,
+    PERM_APIKEYS_MANAGE,
+    PERM_BATCHES_VIEW,
+    PERM_EVALS_MANAGE,
 ]
 
 # Legacy permission aliases mapped cleanly to new RBAC keys
@@ -110,7 +118,27 @@ PERM_GROUPS: list[dict] = [
     {
         "group": "audit",
         "label": "审计与监控",
-        "perms": [{"key": PERM_AUDIT_VIEW, "label": "查看审计与用量"}],
+        "perms": [{"key": PERM_AUDIT_VIEW, "label": "查看审计与监控"}],
+    },
+    {
+        "group": "prompts",
+        "label": "提示词工程",
+        "perms": [{"key": PERM_PROMPTS_MANAGE, "label": "管理与发布 Prompt 模板"}],
+    },
+    {
+        "group": "apikeys",
+        "label": "API 密钥",
+        "perms": [{"key": PERM_APIKEYS_MANAGE, "label": "签发与吊销 API 密钥"}],
+    },
+    {
+        "group": "batches",
+        "label": "异步任务",
+        "perms": [{"key": PERM_BATCHES_VIEW, "label": "查看与重试异步任务"}],
+    },
+    {
+        "group": "evals",
+        "label": "评测中心",
+        "perms": [{"key": PERM_EVALS_MANAGE, "label": "管理评测集与评测任务"}],
     },
 ]
 

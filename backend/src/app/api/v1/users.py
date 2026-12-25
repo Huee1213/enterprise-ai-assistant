@@ -62,6 +62,7 @@ async def create_user(
         display_name=body.display_name,
         employee_id=body.employee_id,
         phone=body.phone,
+        department=body.department,
     )
     await audit_service.record_audit(
         db,
@@ -178,6 +179,8 @@ async def update_user(
         employee_id=body.employee_id,
         avatar_url=body.avatar_url,
         phone=body.phone,
+        department=body.department,
+        role=body.role,
         is_active=body.is_active,
     )
     await audit_service.record_audit(

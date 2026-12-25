@@ -14,6 +14,23 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+class ConversationFolder(Base):
+    __tablename__ = "conversation_folders"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, server_default=func.now()
+    )
+
+
 class Conversation(Base):
     __tablename__ = "conversations"
 
@@ -21,6 +38,14 @@ class Conversation(Base):
     user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
+    folder_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("conversation_folders.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    prompt_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    prompt_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     title: Mapped[str] = mapped_column(String(200), default="新对话", nullable=False)
     kb_ids: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     mode: Mapped[str] = mapped_column(String(20), default="agent", nullable=False)  # agent | rag
@@ -43,11 +68,53 @@ class Message(Base):
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
     )
     role: Mapped[str] = mapped_column(String(20), nullable=False)
+    model: Mapped[str] = mapped_column(String(120), default="", nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     reasoning: Mapped[str] = mapped_column(Text, default="", nullable=False)
     sources: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     steps: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
+    hitl: Mapped[dict | None] = mapped_column(JSONBType, nullable=True)
     usage: Mapped[dict] = mapped_column(JSONBType, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
+
+
+class Artifact(Base):
+    __tablename__ = "artifacts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    conversation_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("conversations.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    content_html: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    content_markdown: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    active_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    kb_saved_doc_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, server_default=func.now()
+    )
+
+
+class ArtifactVersion(Base):
+    __tablename__ = "artifact_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    artifact_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("artifacts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    label: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    author: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    content_html: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    content_markdown: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now()
     )

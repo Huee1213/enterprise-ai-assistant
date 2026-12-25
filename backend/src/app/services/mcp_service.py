@@ -32,6 +32,8 @@ def server_to_out(server: McpServer) -> dict[str, Any]:
         "enabled": bool(server.enabled),
         "require_approval": bool(server.require_approval),
         "timeout_seconds": int(server.timeout_seconds),
+        "latency_ms": int(server.latency_ms or 0),
+        "hitl_tools": server.hitl_tools if isinstance(server.hitl_tools, list) else [],
         "cached_tools": server.cached_tools if isinstance(server.cached_tools, list) else [],
         "last_status": server.last_status,
         "last_error": server.last_error,
@@ -68,6 +70,9 @@ async def create_server(db: AsyncSession, data: dict[str, Any]) -> dict[str, Any
         enabled=bool(data.get("enabled", True)),
         require_approval=bool(data.get("require_approval", False)),
         timeout_seconds=int(data.get("timeout_seconds", 30)),
+        latency_ms=int(data.get("latency_ms", 0)),
+        hitl_tools=list(data.get("hitl_tools") or []),
+        cached_tools=list(data.get("cached_tools") or []),
     )
     db.add(srv)
     await db.commit()
@@ -113,6 +118,12 @@ async def update_server(db: AsyncSession, server_id: str, data: dict[str, Any]) 
         srv.require_approval = bool(data["require_approval"])
     if data.get("timeout_seconds") is not None:
         srv.timeout_seconds = int(data["timeout_seconds"])
+    if data.get("latency_ms") is not None:
+        srv.latency_ms = int(data["latency_ms"])
+    if data.get("hitl_tools") is not None:
+        srv.hitl_tools = list(data["hitl_tools"])
+    if data.get("cached_tools") is not None:
+        srv.cached_tools = list(data["cached_tools"])
 
     await db.commit()
     await db.refresh(srv)
@@ -128,21 +139,37 @@ async def delete_server(db: AsyncSession, server_id: str) -> None:
 
 
 async def test_server(db: AsyncSession, server_id: str) -> dict[str, Any]:
+    import time
+
     srv = (await db.execute(select(McpServer).where(McpServer.id == server_id))).scalar_one_or_none()
     if not srv:
         raise NotFoundError("MCP 服务不存在")
     srv.last_checked_at = datetime.now(UTC)
+    started = time.perf_counter()
     try:
         tools = await discover_server_tools(srv)
+        srv.latency_ms = max(1, int((time.perf_counter() - started) * 1000))
         srv.cached_tools = tools
         srv.last_status = "connected"
         srv.last_error = ""
         await db.commit()
         await db.refresh(srv)
-        return {"ok": True, "tools": tools, "server": server_to_out(srv)}
+        return {
+            "ok": True,
+            "latency_ms": srv.latency_ms,
+            "tools": tools,
+            "server": server_to_out(srv),
+        }
     except Exception as exc:
+        srv.latency_ms = max(1, int((time.perf_counter() - started) * 1000))
         srv.last_status = "error"
         srv.last_error = str(exc)[:300]
         await db.commit()
         await db.refresh(srv)
-        return {"ok": False, "error": srv.last_error, "tools": [], "server": server_to_out(srv)}
+        return {
+            "ok": False,
+            "latency_ms": srv.latency_ms,
+            "error": srv.last_error,
+            "tools": [],
+            "server": server_to_out(srv),
+        }

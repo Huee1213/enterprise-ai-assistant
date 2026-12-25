@@ -68,3 +68,33 @@ async def get_usage_logs(
         status=status,
         username=username,
     )
+
+
+@router.get("/usage/stats")
+async def get_usage_stats(
+    days: int = Query(14, ge=1, le=90),
+    _user: dict[str, Any] = Depends(require_permission(PERM_AUDIT_VIEW)),
+    db: AsyncSession = Depends(get_db),
+):
+    return await audit_service.get_usage_stats(db, days=days)
+
+
+@router.get("/traces")
+async def get_traces(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+    q: str = Query(""),
+    status: str = Query(""),
+    model: str = Query(""),
+    _user: dict[str, Any] = Depends(require_permission(PERM_AUDIT_VIEW)),
+    db: AsyncSession = Depends(get_db),
+):
+    return await audit_service.list_traces(
+        db,
+        page=page,
+        page_size=page_size,
+        q=q,
+        status=status,
+        model=model,
+    )
+

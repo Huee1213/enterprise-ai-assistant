@@ -39,6 +39,8 @@ class McpServer(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     require_approval: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     timeout_seconds: Mapped[int] = mapped_column(Integer, default=30, nullable=False)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    hitl_tools: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     cached_tools: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     last_status: Mapped[str] = mapped_column(String(30), default="unknown", nullable=False)
     last_error: Mapped[str] = mapped_column(Text, default="", nullable=False)

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from httpx import AsyncClient
-from tests.conftest import login_as
 
 from app.documents.chunker import chunk_text, tokenize_for_search
 from app.services.retrieval_service import compute_rrf_score
+from tests.conftest import login_as
 
 
 def test_chunking_and_jieba_tokenization() -> None:
