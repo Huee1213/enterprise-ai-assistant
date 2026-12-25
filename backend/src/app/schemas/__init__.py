@@ -41,6 +41,9 @@ class UserPublic(BaseModel):
     employee_id: str | None = None
     avatar_url: str = ""
     phone: str = ""
+    department: str = "默认部门"
+    tokens_30d: int = 0
+    last_login_at: str | None = None
     is_active: bool = True
     is_online: bool = False
     is_super_admin: bool = False
@@ -70,6 +73,7 @@ class RegisterUserRequest(BaseModel):
     display_name: str = ""
     employee_id: str | None = None
     phone: str = ""
+    department: str = "默认部门"
     role: str = "employee"
     permissions: list[str] = Field(default_factory=list)
 
@@ -79,6 +83,7 @@ class UpdateProfileRequest(BaseModel):
     password: str | None = None
     avatar_url: str | None = None
     phone: str | None = None
+    department: str | None = None
 
 
 class UpdateUserRequest(BaseModel):
@@ -87,6 +92,8 @@ class UpdateUserRequest(BaseModel):
     employee_id: str | None = None
     avatar_url: str | None = None
     phone: str | None = None
+    department: str | None = None
+    role: str | None = None
     is_active: bool | None = None
 
 
@@ -210,6 +217,8 @@ class RetrievalHit(BaseModel):
     score: float
     vec_score: float = 0.0
     lex_score: float = 0.0
+    vector_score: float = 0.0
+    bm25_score: float = 0.0
     rrf_score: float = 0.0
     rerank_score: float | None = None
     match_type: str = "hybrid"
@@ -223,6 +232,21 @@ class ChatRequest(BaseModel):
     conversation_id: str | None = None
     mode: str = "agent"  # agent | rag
     kb_ids: list[str] = Field(default_factory=list)
+    folder_id: str | None = None
+    prompt_id: str | None = None
+    create_artifact: bool = False
+
+
+class CreateConversationRequest(BaseModel):
+    folder_id: str | None = None
+    title: str = "新对话"
+    mode: str = "agent"
+    kb_ids: list[str] = Field(default_factory=list)
+    create_artifact: bool = True
+
+
+class ResolveHitlRequest(BaseModel):
+    decision: str = Field(..., pattern="^(approved|rejected)$")
 
 
 class ResumeChatRequest(BaseModel):
@@ -277,6 +301,9 @@ class McpServerCreate(BaseModel):
     enabled: bool = True
     require_approval: bool = False
     timeout_seconds: int = Field(default=30, ge=5, le=180)
+    latency_ms: int = Field(default=0, ge=0, le=60000)
+    hitl_tools: list[str] = Field(default_factory=list)
+    cached_tools: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class McpServerUpdate(BaseModel):
@@ -288,6 +315,9 @@ class McpServerUpdate(BaseModel):
     enabled: bool | None = None
     require_approval: bool | None = None
     timeout_seconds: int | None = Field(default=None, ge=5, le=180)
+    latency_ms: int | None = Field(default=None, ge=0, le=60000)
+    hitl_tools: list[str] | None = None
+    cached_tools: list[dict[str, Any]] | None = None
 
 
 class McpServerOut(BaseModel):
@@ -300,9 +330,198 @@ class McpServerOut(BaseModel):
     enabled: bool
     require_approval: bool
     timeout_seconds: int
+    latency_ms: int = 0
+    hitl_tools: list[str] = Field(default_factory=list)
     cached_tools: list[dict[str, Any]] = Field(default_factory=list)
     last_status: str
     last_error: str = ""
     last_checked_at: str | None = None
     created_at: str
     updated_at: str
+
+
+# ── Folders & Artifacts ───────────────────────────────────────────────────
+
+
+class FolderCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    sort_order: int = 0
+
+
+class FolderUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    sort_order: int | None = None
+
+
+class MoveConversationFolderRequest(BaseModel):
+    folder_id: str | None = None
+
+
+class ArtifactCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    conversation_id: str | None = None
+    content_html: str = ""
+    content_markdown: str = ""
+    label: str = "v1 · 初始版本"
+
+
+class ArtifactUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    content_html: str | None = None
+    content_markdown: str | None = None
+
+
+class ArtifactVersionCreate(BaseModel):
+    label: str = "手动保存版本"
+    content_html: str | None = None
+    content_markdown: str | None = None
+
+
+class ArtifactSaveToKbRequest(BaseModel):
+    kb_id: str = Field(..., min_length=1)
+
+
+# ── Prompts & Studio ──────────────────────────────────────────────────────
+
+
+class PromptCreate(BaseModel):
+    name: str = Field(default="新建提示词", min_length=1, max_length=160)
+    category: str = "自定义"
+    description: str = ""
+    visibility: str = "workspace"
+    system_message: str = ""
+    variables: list[str] = Field(default_factory=list)
+    variable_values: dict[str, Any] = Field(default_factory=dict)
+    model_config_data: dict[str, Any] = Field(default_factory=dict, alias="model_config")
+    tools: list[dict[str, Any]] = Field(default_factory=list)
+
+    model_config = {"populate_by_name": True}
+
+
+class PromptUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    category: str | None = None
+    description: str | None = None
+    visibility: str | None = None
+    system_message: str | None = None
+    variables: list[str] | None = None
+    variable_values: dict[str, Any] | None = None
+    model_config_data: dict[str, Any] | None = Field(default=None, alias="model_config")
+    tools: list[dict[str, Any]] | None = None
+
+    model_config = {"populate_by_name": True}
+
+
+class PromptPublishRequest(BaseModel):
+    note: str = ""
+
+
+class PromptGenerateRequest(BaseModel):
+    idea: str = Field(..., min_length=1, max_length=2000)
+
+
+class PromptPlaygroundRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=16000)
+    variable_values: dict[str, Any] = Field(default_factory=dict)
+    model_override: str | None = None
+    kb_ids: list[str] = Field(default_factory=list)
+
+
+class PromptCompareRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=16000)
+    variable_values: dict[str, Any] = Field(default_factory=dict)
+    model_a: str | None = None
+    model_b: str | None = None
+    kb_ids: list[str] = Field(default_factory=list)
+
+
+# ── Agent Profiles ────────────────────────────────────────────────────────
+
+
+class AgentProfileCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    role_label: str = "Custom"
+    description: str = ""
+    model: str = "gpt-4.1"
+    temperature: float = Field(default=0.4, ge=0.0, le=2.0)
+    max_rounds: int = Field(default=5, ge=1, le=20)
+    retrieval_mode: str = "hybrid"
+    top_k: int = Field(default=6, ge=1, le=30)
+    vector_weight: float = Field(default=0.65, ge=0.0, le=1.0)
+    rrf_k: int = Field(default=60, ge=1, le=200)
+    use_rerank: bool = True
+    rerank_model: str = "bge-reranker-v2-m3"
+    system_prompt: str = ""
+    kb_ids: list[str] = Field(default_factory=list)
+    mcp_ids: list[str] = Field(default_factory=list)
+    tools: list[str] = Field(default_factory=list)
+    hitl_tools: list[str] = Field(default_factory=list)
+    visibility: str = "全员默认"
+    require_hitl: bool = True
+    status: str = "active"
+    is_default: bool = False
+
+
+class AgentProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    role_label: str | None = None
+    description: str | None = None
+    model: str | None = None
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_rounds: int | None = Field(default=None, ge=1, le=20)
+    retrieval_mode: str | None = None
+    top_k: int | None = Field(default=None, ge=1, le=30)
+    vector_weight: float | None = Field(default=None, ge=0.0, le=1.0)
+    rrf_k: int | None = Field(default=None, ge=1, le=200)
+    use_rerank: bool | None = None
+    rerank_model: str | None = None
+    system_prompt: str | None = None
+    kb_ids: list[str] | None = None
+    mcp_ids: list[str] | None = None
+    tools: list[str] | None = None
+    hitl_tools: list[str] | None = None
+    visibility: str | None = None
+    require_hitl: bool | None = None
+    status: str | None = None
+    is_default: bool | None = None
+
+
+# ── Workspaces ────────────────────────────────────────────────────────────
+
+
+class ActiveWorkspaceRequest(BaseModel):
+    workspace_id: str = Field(..., min_length=1)
+
+
+class WorkspaceSettingsUpdate(BaseModel):
+    monthly_token_quota: int | None = Field(default=None, ge=100_000, le=1_000_000_000)
+    sso_conflict_enabled: bool | None = None
+    fernet_mask_enabled: bool | None = None
+    hitl_enforced: bool | None = None
+
+
+# ── API Keys & Evaluations ────────────────────────────────────────────────
+
+
+class ApiKeyCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    scopes: list[str] = Field(default_factory=lambda: ["chat:stream", "knowledge:read"])
+    rate_limit_rpm: int = Field(default=120, ge=1, le=6000)
+    expires_at: str | None = None
+
+
+class EvalDatasetCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=160)
+    description: str = ""
+    cases: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class EvalRunCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=200)
+    dataset_id: str | None = None
+    dataset_name: str = ""
+    baseline_label: str = "Baseline"
+    candidate_label: str = "Candidate"
+    baseline_prompt_id: str | None = None
+    candidate_prompt_id: str | None = None
+

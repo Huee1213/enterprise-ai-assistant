@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import Depends, Security
@@ -14,10 +15,17 @@ from app.core.database import get_db
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.permissions import expand_permissions, user_has_permission
 from app.core.redis import redis_manager
-from app.core.security import decode_token
+from app.core.security import API_KEY_PREFIX, decode_token, hash_api_key
+from app.models.platform import ApiKey
 from app.models.user import User
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+def _ensure_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
 async def get_current_user(
@@ -28,6 +36,37 @@ async def get_current_user(
         raise UnauthorizedError("未登录，请先登录")
 
     token_str = credentials.credentials
+
+    # External API Key authentication (sk-ent-...)
+    if token_str.startswith(API_KEY_PREFIX):
+        key_hash = hash_api_key(token_str)
+        api_key = (
+            await db.execute(select(ApiKey).where(ApiKey.key_hash == key_hash))
+        ).scalar_one_or_none()
+        if api_key is None or api_key.status != "active":
+            raise UnauthorizedError("API Key 无效或已失效", code="API_KEY_INVALID")
+        exp = _ensure_utc(api_key.expires_at)
+        if exp is not None and exp <= datetime.now(UTC):
+            raise UnauthorizedError("API Key 无效或已失效", code="API_KEY_INVALID")
+        owner = (await db.execute(select(User).where(User.id == api_key.user_id))).scalar_one_or_none()
+        if not owner or not owner.is_active:
+            raise UnauthorizedError("API Key 无效或已失效", code="API_KEY_INVALID")
+        api_key.last_used_at = datetime.now(UTC)
+        await db.commit()
+        return {
+            "id": owner.id,
+            "user_id": owner.id,
+            "username": owner.username,
+            "display_name": owner.display_name or owner.username,
+            "role": owner.role,
+            "is_super_admin": owner.role == "super_admin",
+            "permissions": expand_permissions(
+                owner.permissions if isinstance(owner.permissions, list) else []
+            ),
+            "api_key_id": api_key.id,
+            "api_key_scopes": api_key.scopes if isinstance(api_key.scopes, list) else [],
+        }
+
     payload = decode_token(token_str, expected_type="access")
     if payload is None:
         raise UnauthorizedError("登录已过期，请重新登录", code="TOKEN_EXPIRED")

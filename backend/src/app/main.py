@@ -37,6 +37,11 @@ async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
         await init_test_schema()
 
     await auth_service.seed_defaults()
+    from app.core.database import AsyncSessionLocal
+    from app.services import workspace_service
+
+    async with AsyncSessionLocal() as seed_db:
+        await workspace_service.ensure_default_workspaces(seed_db)
     await init_checkpointer()
     redis_manager.start_config_listener(config_service.on_remote_invalidate)
 

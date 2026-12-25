@@ -15,6 +15,8 @@ function normalizeChatRequest(request: ChatRequest) {
     conversation_id: request.conversation_id,
     mode: request.mode ?? (request.use_agent === false ? 'rag' : 'agent'),
     kb_ids: request.kb_ids ?? [],
+    ...(request.folder_id !== undefined ? { folder_id: request.folder_id } : {}),
+    ...(request.prompt_id !== undefined ? { prompt_id: request.prompt_id } : {}),
   }
 }
 
@@ -162,4 +164,37 @@ export async function searchMessages(
 export async function fetchSuggestions(): Promise<ChatSuggestion[]> {
   const { data } = await apiClient.get<{ suggestions?: ChatSuggestion[] }>('/chat/suggestions')
   return data.suggestions || []
+}
+
+export async function moveConversationFolder(
+  convId: string,
+  folderId: string | null,
+): Promise<{ conversation_id: string; folder_id: string | null }> {
+  const { data } = await apiClient.put<{ conversation_id: string; folder_id: string | null }>(
+    `/chat/conversations/${convId}/folder`,
+    { folder_id: folderId },
+  )
+  return data
+}
+
+export async function createConversationApi(payload: {
+  title?: string
+  folder_id?: string | null
+  mode?: 'agent' | 'rag'
+  kb_ids?: string[]
+  create_artifact?: boolean
+}): Promise<ConversationSummaryItem> {
+  const { data } = await apiClient.post<ConversationSummaryItem>('/chat/conversations', payload)
+  return data
+}
+
+export async function resolveMessageHitl(
+  msgId: number,
+  decision: 'approved' | 'rejected',
+): Promise<{ id: number; hitl: import('@/types').MessageHitl }> {
+  const { data } = await apiClient.post<{ id: number; hitl: import('@/types').MessageHitl }>(
+    `/chat/messages/${msgId}/hitl`,
+    { decision },
+  )
+  return data
 }

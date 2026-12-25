@@ -24,7 +24,7 @@ class Settings(BaseSettings):
 
     # Application
     app_name: str = "企业 AI 知识助手"
-    app_version: str = "2.0.0"
+    app_version: str = "2.5.0"
     environment: str = "production"
     testing: bool = False
     debug: bool = False

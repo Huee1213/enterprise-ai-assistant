@@ -1,216 +1,120 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { useIntervalFn } from '@vueuse/core'
+import { computed, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import { batchDeleteUsers, deleteUser } from '@/api/users'
-import { useAuthStore } from '@/stores/auth'
-import { useTabDirection } from '@/composables/useTabDirection'
+import { Plus, Trash2 } from '@lucide/vue'
+import { createEmployee, deleteUser, updateUser } from '@/api/users'
 import { useInvalidateUsers, useUsersQuery } from '@/queries/users'
+import { useAuthStore } from '@/stores/auth'
+import { formatRelativeTime } from '@/utils/format'
 import type { UserInfo } from '@/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
-import UserToolbar from '@/components/admin/users/UserToolbar.vue'
-import UserTable from '@/components/admin/users/UserTable.vue'
-import UserPagination from '@/components/admin/users/UserPagination.vue'
-import UserCreateDialog from '@/components/admin/users/UserCreateDialog.vue'
-import UserEditDialog from '@/components/admin/users/UserEditDialog.vue'
-import UserPermissionsDialog from '@/components/admin/users/UserPermissionsDialog.vue'
-import UserDataManagerDialog from '@/components/admin/users/UserDataManagerDialog.vue'
-import { Card, CardContent } from '@/components/ui/card'
-import { Skeleton } from '@/components/ui/skeleton'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
 
 const auth = useAuthStore()
-const canLoadUsers = computed(() =>
-  auth.hasAnyPermission([
-    'users.view',
-    'users.create',
-    'users.edit',
-    'users.delete',
-    'users.import',
-    'users.view_data',
-  ]),
-)
-
-const usersQuery = useUsersQuery(canLoadUsers)
+const usersQuery = useUsersQuery(true)
 const invalidateUsers = useInvalidateUsers()
 
-const users = computed(() => usersQuery.data.value ?? [])
-const loading = computed(() => canLoadUsers.value && usersQuery.isPending.value)
-const isFetching = computed(() => usersQuery.isLoading.value)
-const error = computed(() =>
-  usersQuery.error.value instanceof Error ? usersQuery.error.value.message : '',
-)
+const q = ref('')
+const inviteOpen = ref(false)
+const creating = ref(false)
+const newName = ref('')
+const newUsername = ref('')
+const newEmpId = ref('')
+const newDept = ref('默认部门')
+const newPassword = ref('')
 
-const refreshInterval = ref(30)
-const lastRefreshTime = ref('')
-
-function stampRefreshTime() {
-  lastRefreshTime.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-}
-
-watch(
-  () => usersQuery.data.value,
-  (val) => {
-    if (val) stampRefreshTime()
-  },
-  { immediate: true },
-)
-
-watch(isFetching, (fetching, prev) => {
-  if (prev && !fetching && usersQuery.data.value) {
-    stampRefreshTime()
-  }
-})
-
-const { pause, resume } = useIntervalFn(
-  () => {
-    if (canLoadUsers.value && !usersQuery.isLoading.value) {
-      void usersQuery.refetch()
-    }
-  },
-  () => refreshInterval.value * 1000,
-)
-
-function updateRefreshInterval(seconds: number) {
-  refreshInterval.value = seconds
-  pause()
-  void usersQuery.refetch()
-  resume()
-}
-
-// Filters & pagination
-const activeRoleTab = ref<'employee' | 'admin'>('employee')
-const roleTabTransition = useTabDirection(activeRoleTab, ['employee', 'admin'] as const)
-const searchQuery = ref('')
-const filterStatus = ref<'all' | 'online' | 'offline'>('all')
-const sortBy = ref<'created_at' | 'username' | 'employee_id'>('created_at')
-const sortOrder = ref<'asc' | 'desc'>('desc')
-const page = ref(1)
-const pageSize = ref(15)
-
-const selectMode = ref(false)
-const selectedIds = ref<Set<string>>(new Set())
-
-// Reset page whenever search/filter/tab changes
-watch([searchQuery, filterStatus, sortBy, sortOrder, activeRoleTab], () => {
-  page.value = 1
-})
-
-watch(activeRoleTab, () => {
-  selectMode.value = false
-  selectedIds.value = new Set()
-  filterStatus.value = 'all'
-  searchQuery.value = ''
-})
-
-const employeeCount = computed(() => users.value.filter((u) => u.role === 'employee').length)
-const adminCount = computed(
-  () => users.value.filter((u) => u.role === 'admin' || u.role === 'super_admin').length,
-)
-
-const filteredUsers = computed(() => {
-  let list = users.value.filter((u) =>
-    activeRoleTab.value === 'admin'
-      ? u.role === 'admin' || u.role === 'super_admin'
-      : u.role === 'employee',
-  )
-  const q = searchQuery.value.trim().toLowerCase()
-  if (q) {
-    list = list.filter(
-      (u) =>
-        u.username.toLowerCase().includes(q) ||
-        u.display_name.toLowerCase().includes(q) ||
-        (u.employee_id || '').toLowerCase().includes(q),
-    )
-  }
-  if (filterStatus.value === 'online') list = list.filter((u) => u.is_online)
-  else if (filterStatus.value === 'offline') list = list.filter((u) => !u.is_online)
-
-  return [...list].sort((a, b) => {
-    if (sortBy.value === 'created_at') {
-      const diff = new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-      return sortOrder.value === 'desc' ? diff : -diff
-    }
-    const va = String(a[sortBy.value] || '')
-    const vb = String(b[sortBy.value] || '')
-    return sortOrder.value === 'desc' ? vb.localeCompare(va) : va.localeCompare(vb)
-  })
-})
-
-const selectableIds = computed(() =>
-  filteredUsers.value.filter((u) => u.role !== 'super_admin').map((u) => u.id),
-)
-
-const pagedUsers = computed(() => {
-  const start = (page.value - 1) * pageSize.value
-  return filteredUsers.value.slice(start, start + pageSize.value)
-})
-
-function toggleSelectMode() {
-  selectMode.value = !selectMode.value
-  if (!selectMode.value) selectedIds.value = new Set()
-}
-
-function toggleSelect(id: string) {
-  const next = new Set(selectedIds.value)
-  if (next.has(id)) next.delete(id)
-  else next.add(id)
-  selectedIds.value = next
-}
-
-function toggleSelectAll() {
-  if (selectedIds.value.size === selectableIds.value.length && selectableIds.value.length > 0) {
-    selectedIds.value = new Set()
-  } else {
-    selectedIds.value = new Set(selectableIds.value)
-  }
-}
-
-// Dialog states
-const createOpen = ref(false)
-const createMode = ref<'single' | 'import'>('single')
-const editTarget = ref<UserInfo | null>(null)
-const permTarget = ref<UserInfo | null>(null)
-const dataTarget = ref<UserInfo | null>(null)
-const confirmDeleteId = ref<string | null>(null)
-const confirmDeleteIds = ref<string[] | null>(null)
+const deleteTarget = ref<UserInfo | null>(null)
 const deleting = ref(false)
 
-function openCreate(mode: 'single' | 'import') {
-  createMode.value = mode
-  createOpen.value = true
+const filtered = computed(() => {
+  const list = usersQuery.data.value ?? []
+  const kw = q.value.trim().toLowerCase()
+  if (!kw) return list
+  return list.filter(
+    (u) =>
+      (u.display_name || '').toLowerCase().includes(kw) ||
+      u.username.toLowerCase().includes(kw) ||
+      (u.department || '').toLowerCase().includes(kw),
+  )
+})
+
+function roleLabel(role: string) {
+  if (role === 'super_admin') return '超级管理员'
+  if (role === 'admin') return '管理员'
+  return '普通成员'
 }
 
-async function executeDelete() {
-  const id = confirmDeleteId.value
-  if (!id) return
-  deleting.value = true
+function openInvite() {
+  newName.value = ''
+  newUsername.value = ''
+  newEmpId.value = ''
+  newDept.value = '默认部门'
+  newPassword.value = ''
+  inviteOpen.value = true
+}
+
+async function inviteMember() {
+  if (!newName.value.trim() || !newUsername.value.trim() || !newPassword.value || creating.value) {
+    return
+  }
+  creating.value = true
   try {
-    await deleteUser(id)
-    toast.success('用户已删除')
-    confirmDeleteId.value = null
+    await createEmployee({
+      display_name: newName.value.trim(),
+      username: newUsername.value.trim(),
+      employee_id: newEmpId.value.trim() || `EMP-${Date.now().toString().slice(-6)}`,
+      department: newDept.value.trim() || '默认部门',
+      password: newPassword.value,
+      role: 'employee',
+    })
+    inviteOpen.value = false
     await invalidateUsers()
+    toast.success('已添加成员账号')
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '删除失败')
-    confirmDeleteId.value = null
+    toast.error(err instanceof Error ? err.message : '添加成员失败')
   } finally {
-    deleting.value = false
+    creating.value = false
   }
 }
 
-async function executeBatchDelete() {
-  const ids = confirmDeleteIds.value
-  if (!ids?.length) return
+async function toggleActive(u: UserInfo, val: boolean) {
+  try {
+    await updateUser(u.id, { is_active: val })
+    await invalidateUsers()
+    toast.success(`已${val ? '启用' : '停用'} ${u.display_name || u.username}`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '更新状态失败')
+  }
+}
+
+function askDelete(u: UserInfo) {
+  deleteTarget.value = u
+}
+
+function cancelDelete() {
+  deleteTarget.value = null
+}
+
+async function confirmDelete() {
+  if (!deleteTarget.value || deleting.value) return
   deleting.value = true
   try {
-    await batchDeleteUsers(ids)
-    toast.success(`已删除 ${ids.length} 个用户`)
-    selectedIds.value = new Set()
-    selectMode.value = false
-    confirmDeleteIds.value = null
+    await deleteUser(deleteTarget.value.id)
+    deleteTarget.value = null
     await invalidateUsers()
+    toast.success('已删除成员账号')
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '批量删除失败')
-    confirmDeleteIds.value = null
+    toast.error(err instanceof Error ? err.message : '删除失败')
   } finally {
     deleting.value = false
   }
@@ -218,98 +122,140 @@ async function executeBatchDelete() {
 </script>
 
 <template>
-  <div class="mx-auto max-w-6xl px-4 py-5 md:px-8 md:py-6 space-y-5">
-    <UserToolbar
-      v-model:active-role-tab="activeRoleTab"
-      v-model:search-query="searchQuery"
-      v-model:filter-status="filterStatus"
-      v-model:sort-by="sortBy"
-      :total-users="users.length"
-      :employee-count="employeeCount"
-      :admin-count="adminCount"
-      :sort-order="sortOrder"
-      :select-mode="selectMode"
-      :is-fetching="isFetching"
-      :refresh-interval="refreshInterval"
-      :last-refresh-time="lastRefreshTime"
-      @toggle-sort-order="sortOrder = sortOrder === 'asc' ? 'desc' : 'asc'"
-      @toggle-select-mode="toggleSelectMode"
-      @open-create="openCreate"
-      @refresh="usersQuery.refetch()"
-      @update:refresh-interval="updateRefreshInterval"
-    />
-
-    <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
-
-    <Transition name="panel-fade" mode="out-in">
-      <Card v-if="loading" key="loading" class="gap-0 overflow-hidden py-0 shadow-xs">
-        <CardContent class="space-y-3 p-5">
-          <Skeleton class="h-9 w-full" />
-          <Skeleton v-for="i in 5" :key="i" class="h-12 w-full" />
-        </CardContent>
-      </Card>
-
-      <div v-else key="content" class="overflow-x-clip">
-        <Transition :name="roleTabTransition" mode="out-in">
-          <Card :key="activeRoleTab" class="gap-0 overflow-hidden py-0 shadow-xs">
-            <UserTable
-              :users="pagedUsers"
-              :total-filtered-count="filteredUsers.length"
-              :selectable-ids="selectableIds"
-              :select-mode="selectMode"
-              :selected-ids="selectedIds"
-              @toggle-select="toggleSelect"
-              @toggle-select-all="toggleSelectAll"
-              @exit-select-mode="toggleSelectMode"
-              @batch-delete="confirmDeleteIds = Array.from(selectedIds)"
-              @open-data="dataTarget = $event"
-              @open-perms="permTarget = $event"
-              @open-edit="editTarget = $event"
-              @confirm-delete="confirmDeleteId = $event"
-            />
-            <UserPagination
-              v-if="filteredUsers.length > 0"
-              v-model:page="page"
-              v-model:page-size="pageSize"
-              :total="filteredUsers.length"
-              @update:page-size="page = 1"
-            />
-          </Card>
-        </Transition>
+  <div class="h-full overflow-y-auto bg-background px-6 py-6 sm:px-10">
+    <div class="mx-auto max-w-6xl space-y-6">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 class="text-xl font-semibold tracking-tight">成员与权限</h1>
+          <p class="mt-0.5 text-[13px] text-muted-foreground">
+            RBAC 角色授权、部门归属与 30 日调用配额追踪
+          </p>
+        </div>
+        <Button size="sm" class="rounded-full px-4 text-xs" @click="openInvite">
+          <Plus class="size-3.5" />
+          添加成员
+        </Button>
       </div>
-    </Transition>
 
-    <UserCreateDialog
-      v-model:open="createOpen"
-      :role-tab="activeRoleTab"
-      :initial-mode="createMode"
-      @created="invalidateUsers()"
-    />
-    <UserEditDialog :user="editTarget" @close="editTarget = null" @saved="invalidateUsers()" />
-    <UserPermissionsDialog
-      :admin="permTarget"
-      @close="permTarget = null"
-      @saved="invalidateUsers()"
-    />
-    <UserDataManagerDialog :user="dataTarget" @close="dataTarget = null" />
+      <Input v-model="q" placeholder="搜索姓名、账号或部门..." class="h-9 max-w-xs text-xs" />
+
+      <div class="overflow-hidden rounded-2xl border border-border bg-card">
+        <table class="w-full text-left text-[13px]">
+          <thead
+            class="border-b border-border bg-surface-subtle text-[11.5px] font-medium text-muted-foreground"
+          >
+            <tr>
+              <th class="px-4 py-3">成员</th>
+              <th class="px-4 py-3">部门</th>
+              <th class="px-4 py-3">角色</th>
+              <th class="px-4 py-3">状态</th>
+              <th class="px-4 py-3 text-right">30 日 Token</th>
+              <th class="px-4 py-3 text-right">最近活跃 / 操作</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-border/70">
+            <tr v-for="u in filtered" :key="u.id" class="hover:bg-surface-subtle">
+              <td class="px-4 py-3">
+                <p class="font-medium">{{ u.display_name || u.username }}</p>
+                <p class="font-mono text-[11px] text-muted-foreground">{{ u.username }}</p>
+              </td>
+              <td class="px-4 py-3 text-xs text-muted-foreground">
+                {{ u.department || '默认部门' }}
+              </td>
+              <td class="px-4 py-3">
+                <span class="rounded-full bg-surface-pill px-2 py-0.5 text-[10.5px]">
+                  {{ roleLabel(u.role) }}
+                </span>
+              </td>
+              <td class="px-4 py-3">
+                <div class="flex items-center gap-2">
+                  <span
+                    class="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                    :class="
+                      u.is_active !== false
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                        : 'bg-muted text-muted-foreground'
+                    "
+                  >
+                    {{ u.is_active !== false ? '正常' : '已停用' }}
+                  </span>
+                  <Switch
+                    v-if="u.id !== auth.user?.id && !u.is_super_admin"
+                    :model-value="u.is_active !== false"
+                    @update:model-value="(val) => toggleActive(u, val)"
+                  />
+                </div>
+              </td>
+              <td class="px-4 py-3 text-right font-mono text-xs tabular-nums">
+                {{ ((u.tokens_30d ?? 0) / 1_000_000).toFixed(2) }}M
+              </td>
+              <td class="px-4 py-3 text-right">
+                <div class="inline-flex items-center gap-2">
+                  <span class="text-xs text-muted-foreground">
+                    {{ formatRelativeTime(u.last_login_at || u.created_at) }}
+                  </span>
+                  <Button
+                    v-if="u.id !== auth.user?.id && !u.is_super_admin"
+                    variant="ghost"
+                    size="icon-xs"
+                    class="text-muted-foreground hover:text-destructive"
+                    aria-label="删除成员"
+                    @click="askDelete(u)"
+                  >
+                    <Trash2 class="size-3.5" />
+                  </Button>
+                </div>
+              </td>
+            </tr>
+            <tr v-if="!filtered.length">
+              <td colspan="6" class="py-10 text-center text-xs text-muted-foreground">
+                暂无匹配成员
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <Dialog v-model:open="inviteOpen">
+      <DialogContent class="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle class="text-sm">添加成员</DialogTitle>
+          <DialogDescription class="text-xs">创建成员账号并分配所属部门。</DialogDescription>
+        </DialogHeader>
+        <div class="space-y-3 py-2">
+          <Input v-model="newName" placeholder="姓名" class="h-9 text-sm" />
+          <Input v-model="newUsername" placeholder="登录账号" class="h-9 font-mono text-xs" />
+          <Input
+            v-model="newEmpId"
+            placeholder="工号（如 EMP-1024）"
+            class="h-9 font-mono text-xs"
+          />
+          <Input v-model="newDept" placeholder="所属部门" class="h-9 text-sm" />
+          <Input v-model="newPassword" placeholder="初始密码" class="h-9 font-mono text-xs" />
+        </div>
+        <DialogFooter>
+          <Button
+            size="sm"
+            class="rounded-full"
+            :disabled="!newName.trim() || !newUsername.trim() || !newPassword || creating"
+            @click="inviteMember"
+          >
+            确认添加
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <ConfirmDialog
-      v-if="confirmDeleteId"
-      title="删除用户"
-      message="确定删除此用户？该用户的所有数据将被清空，不可恢复。"
+      :open="!!deleteTarget"
+      title="删除成员"
+      :message="`确定删除「${deleteTarget?.display_name || deleteTarget?.username || ''}」？`"
+      confirm-text="删除"
       destructive
       :loading="deleting"
-      @confirm="executeDelete"
-      @cancel="confirmDeleteId = null"
-    />
-    <ConfirmDialog
-      v-if="confirmDeleteIds"
-      :title="`删除 ${confirmDeleteIds.length} 个用户`"
-      message="确定删除选中的用户？所有相关数据将被清空，不可恢复。"
-      destructive
-      :loading="deleting"
-      @confirm="executeBatchDelete"
-      @cancel="confirmDeleteIds = null"
+      @confirm="confirmDelete"
+      @cancel="cancelDelete"
     />
   </div>
 </template>

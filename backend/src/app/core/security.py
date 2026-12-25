@@ -188,3 +188,20 @@ def mask_secret(value: str) -> str:
 
 def is_masked(value: str | None) -> bool:
     return bool(value and MASK_CHAR in value)
+
+
+# ── API Keys (SHA-256 hashed, shown once at issuance) ─────────────────────
+
+API_KEY_PREFIX = "sk-ent-"
+
+
+def hash_api_key(raw_key: str) -> str:
+    return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+
+
+def generate_api_key() -> tuple[str, str, str]:
+    """Return (raw_secret, display_prefix, key_hash)."""
+    raw_secret = f"{API_KEY_PREFIX}{secrets.token_hex(20)}"
+    display_prefix = f"{raw_secret[:13]}{MASK_CHAR * 4}"
+    return raw_secret, display_prefix, hash_api_key(raw_secret)
+

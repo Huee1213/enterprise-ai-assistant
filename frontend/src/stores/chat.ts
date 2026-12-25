@@ -10,6 +10,7 @@ import type {
 } from '@/types'
 import {
   createChatStream,
+  createConversationApi,
   resumeChatStream,
   generateTitle,
   fetchConversations,
@@ -18,6 +19,7 @@ import {
   saveConversationTitle,
   bulkDeleteMessages as apiBulkDeleteMsgs,
   deleteMessagesFrom,
+  resolveMessageHitl as apiResolveMessageHitl,
 } from '@/api/chat'
 
 let msgCounter = 0
@@ -94,9 +96,13 @@ export const useChatStore = defineStore('chat', () => {
         }
         if (sc.mode) existing.mode = sc.mode
         if (Array.isArray(sc.kb_ids)) existing.kb_ids = sc.kb_ids
+        if (sc.folder_id !== undefined) existing.folder_id = sc.folder_id
+        if (sc.prompt_id !== undefined) existing.prompt_id = sc.prompt_id
       } else {
         conversations.value.push({
           id: sc.conversation_id,
+          folder_id: sc.folder_id ?? null,
+          prompt_id: sc.prompt_id ?? null,
           title: sc.title || '新对话',
           messages: [],
           mode: sc.mode,
@@ -151,6 +157,7 @@ export const useChatStore = defineStore('chat', () => {
           role: (m.role === 'user' || m.role === 'assistant' ? m.role : 'system') as
             'user' | 'assistant' | 'system',
           content: m.content,
+          model: m.model || '',
           timestamp: new Date(m.timestamp),
           backendId: m.id,
           status: 'done',
@@ -159,6 +166,7 @@ export const useChatStore = defineStore('chat', () => {
         if (typeof m.reasoning === 'string' && m.reasoning) msg.reasoning = m.reasoning
         if (Array.isArray(m.sources) && m.sources.length > 0) msg.sources = m.sources
         if (Array.isArray(m.steps) && m.steps.length > 0) msg.steps = m.steps
+        if (m.hitl && typeof m.hitl === 'object') msg.hitl = m.hitl
         if (m.usage && typeof m.usage === 'object' && Object.keys(m.usage).length > 0) {
           msg.usage = m.usage
         }
@@ -346,7 +354,11 @@ export const useChatStore = defineStore('chat', () => {
 
     const onEvent = (ev: SSEEvent) => {
       if (finished) return
-      if (ev.event === 'token') {
+      if (ev.event === 'meta') {
+        if (ev.data?.model) {
+          updateMessageById(convId, assistantMsgId, () => ({ model: String(ev.data.model) }))
+        }
+      } else if (ev.event === 'token') {
         accumulatedContent += String(ev.data ?? '')
         updateMessageById(convId, assistantMsgId, () => ({ content: accumulatedContent }))
       } else if (ev.event === 'sources') {
@@ -500,6 +512,8 @@ export const useChatStore = defineStore('chat', () => {
           conversation_id: convId,
           mode: useAgentMode.value ? 'agent' : 'rag',
           kb_ids: [...selectedKbIds.value],
+          ...(conv.folder_id ? { folder_id: conv.folder_id } : {}),
+          ...(conv.prompt_id ? { prompt_id: conv.prompt_id } : {}),
         },
         handlers.onEvent,
         handlers.onError,
@@ -550,6 +564,44 @@ export const useChatStore = defineStore('chat', () => {
     })
   }
 
+  async function createNewConversation(opts?: {
+    title?: string
+    folder_id?: string | null
+    create_artifact?: boolean
+  }): Promise<string> {
+    const created = await createConversationApi({
+      title: opts?.title ?? '新对话',
+      folder_id: opts?.folder_id ?? undefined,
+      mode: useAgentMode.value ? 'agent' : 'rag',
+      kb_ids: [...selectedKbIds.value],
+      create_artifact: opts?.create_artifact ?? true,
+    })
+    const conv: Conversation = {
+      id: created.conversation_id,
+      folder_id: created.folder_id ?? null,
+      prompt_id: created.prompt_id ?? null,
+      title: created.title || '新对话',
+      messages: [],
+      mode: created.mode ?? (useAgentMode.value ? 'agent' : 'rag'),
+      kb_ids: Array.isArray(created.kb_ids) ? created.kb_ids : [...selectedKbIds.value],
+      createdAt: created.latest ? new Date(created.latest) : new Date(),
+      updatedAt: created.latest ? new Date(created.latest) : new Date(),
+    }
+    conversations.value.unshift(conv)
+    activeConversationId.value = conv.id
+    return conv.id
+  }
+
+  async function resolveMessageHitl(msgId: string, decision: 'approved' | 'rejected') {
+    const conv = activeConversation.value
+    if (!conv) return null
+    const msg = conv.messages.find((m) => m.id === msgId)
+    if (!msg?.backendId || !msg.hitl) return null
+    const res = await apiResolveMessageHitl(msg.backendId, decision)
+    updateMessageById(conv.id, msgId, () => ({ hitl: res.hitl }))
+    return res.hitl
+  }
+
   return {
     conversations,
     activeConversationId,
@@ -562,6 +614,7 @@ export const useChatStore = defineStore('chat', () => {
     selectedKbIds,
     loadingHistory,
     createConversation,
+    createNewConversation,
     selectConversation,
     deleteConversation,
     loadConversations,
@@ -569,6 +622,7 @@ export const useChatStore = defineStore('chat', () => {
     addMessage,
     sendMessage,
     resumeApproval,
+    resolveMessageHitl,
     stopStreaming,
     resendEdit,
     toggleAgentMode,

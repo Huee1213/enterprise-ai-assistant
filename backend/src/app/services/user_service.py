@@ -17,11 +17,25 @@ from app.services.auth_service import create_user_account, user_to_public, valid
 
 
 async def list_users(db: AsyncSession) -> list[dict[str, Any]]:
+    from datetime import UTC, datetime, timedelta
+
+    from app.models.audit import LlmUsageLog
+
+    cutoff = datetime.now(UTC) - timedelta(days=30)
+    tok_rows = (
+        await db.execute(
+            select(LlmUsageLog.user_id, func.coalesce(func.sum(LlmUsageLog.total_tokens), 0))
+            .where(LlmUsageLog.created_at >= cutoff, LlmUsageLog.user_id.is_not(None))
+            .group_by(LlmUsageLog.user_id)
+        )
+    ).all()
+    tok_map = {str(r[0]): int(r[1]) for r in tok_rows}
+
     rows = (await db.execute(select(User).order_by(User.created_at.desc()))).scalars().all()
     out = []
     for u in rows:
         online = await redis_manager.is_user_online(u.id)
-        out.append(user_to_public(u, is_online=online))
+        out.append(user_to_public(u, is_online=online, tokens_30d=tok_map.get(u.id, 0)))
     return out
 
 
@@ -49,6 +63,8 @@ async def update_user(
     employee_id: str | None = None,
     avatar_url: str | None = None,
     phone: str | None = None,
+    department: str | None = None,
+    role: str | None = None,
     is_active: bool | None = None,
 ) -> dict[str, Any]:
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
@@ -77,6 +93,10 @@ async def update_user(
         user.avatar_url = avatar_url
     if phone is not None:
         user.phone = phone.strip()[:30]
+    if department is not None:
+        user.department = department.strip()[:100] or "默认部门"
+    if role in ("employee", "admin") and user.role != "super_admin":
+        user.role = role
     if is_active is not None and user.role != "super_admin":
         user.is_active = is_active
         if not is_active:

@@ -7,11 +7,11 @@ from typing import Any
 from httpx import AsyncClient
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
-from tests.conftest import login_as
 
 from app.agent import graph as agent_graph
 from app.agent.checkpointer import init_checkpointer
 from app.agent.mcp_client import LoadedMcpTool
+from tests.conftest import login_as
 
 
 class _SequenceFakeLLM:

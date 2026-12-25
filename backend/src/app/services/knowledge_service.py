@@ -74,7 +74,7 @@ async def create_knowledge_base(
     chunk_overlap: int,
     created_by: str,
 ) -> dict[str, Any]:
-    vis = visibility if visibility in ("public", "restricted") else "public"
+    vis = visibility if visibility in ("public", "department", "private", "restricted") else "public"
     kb = KnowledgeBase(
         id=str(uuid.uuid4()),
         name=name.strip(),
@@ -87,7 +87,7 @@ async def create_knowledge_base(
     )
     db.add(kb)
     await db.flush()
-    if vis == "restricted":
+    if vis in ("restricted", "private", "department"):
         db.add(KBMember(kb_id=kb.id, user_id=created_by, role="owner"))
     await db.commit()
     await db.refresh(kb)
@@ -117,7 +117,7 @@ async def update_knowledge_base(
         kb.name = str(updates["name"]).strip()
     if updates.get("description") is not None:
         kb.description = str(updates["description"]).strip()
-    if updates.get("visibility") in ("public", "restricted"):
+    if updates.get("visibility") in ("public", "department", "private", "restricted"):
         kb.visibility = str(updates["visibility"])
     if updates.get("chunk_size") is not None:
         kb.chunk_size = int(updates["chunk_size"])

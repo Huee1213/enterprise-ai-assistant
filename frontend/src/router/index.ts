@@ -22,53 +22,114 @@ const router = createRouter({
     },
     {
       path: '/',
-      name: 'chat',
-      component: () => import('@/views/ChatView.vue'),
+      component: () => import('@/components/layout/WorkspaceLayout.vue'),
       meta: { requiresAuth: true },
-    },
-    {
-      path: '/admin',
-      component: () => import('@/views/AdminLayout.vue'),
-      meta: { requiresAuth: true, requiresAdmin: true },
       children: [
         {
           path: '',
-          name: 'admin-dashboard',
-          component: () => import('@/views/AdminDashboard.vue'),
+          name: 'chat',
+          component: () => import('@/views/ChatView.vue'),
         },
         {
-          path: 'documents',
-          name: 'admin-documents',
+          path: 'chat',
+          redirect: '/',
+        },
+        {
+          path: 'prompts',
+          name: 'prompts',
+          component: () => import('@/views/PromptsHubView.vue'),
+        },
+        {
+          path: 'prompts/:id',
+          name: 'prompt-studio',
+          component: () => import('@/views/PromptStudioView.vue'),
+        },
+        {
+          path: 'agents',
+          name: 'agents',
+          component: () => import('@/views/AgentBuilderView.vue'),
+          meta: { requiredPermission: 'agent.config' },
+        },
+        {
+          path: 'storage',
+          name: 'storage',
           component: () => import('@/views/DocumentsView.vue'),
           meta: { requiredGroup: 'knowledge' },
         },
         {
-          path: 'knowledge',
-          redirect: '/admin/documents',
-        },
-        {
-          path: 'users',
-          name: 'admin-users',
-          component: () => import('@/views/AdminUsers.vue'),
-          meta: { requiredGroup: 'users' },
-        },
-        {
-          path: 'agent',
-          name: 'admin-agent',
-          component: () => import('@/views/AdminAgentConfig.vue'),
-          meta: { requiredPermission: 'agent.config' },
-        },
-        {
           path: 'mcp',
-          name: 'admin-mcp',
+          name: 'mcp',
           component: () => import('@/views/AdminMcpView.vue'),
           meta: { requiredPermission: 'mcp.manage' },
         },
         {
-          path: 'audit',
-          name: 'admin-audit',
-          component: () => import('@/views/AdminAuditView.vue'),
+          path: 'usage',
+          name: 'usage',
+          component: () => import('@/views/UsageAnalyticsView.vue'),
           meta: { requiredPermission: 'audit.view' },
+        },
+        {
+          path: 'logs',
+          name: 'logs',
+          component: () => import('@/views/LogsTraceView.vue'),
+          meta: { requiredPermission: 'audit.view' },
+        },
+        {
+          path: 'api-keys',
+          name: 'api-keys',
+          component: () => import('@/views/ApiKeysView.vue'),
+          meta: { requiredPermission: 'apikeys.manage' },
+        },
+        {
+          path: 'batches',
+          name: 'batches',
+          component: () => import('@/views/BatchesView.vue'),
+          meta: { requiredPermission: 'batches.view' },
+        },
+        {
+          path: 'users',
+          name: 'users',
+          component: () => import('@/views/AdminUsers.vue'),
+          meta: { requiredGroup: 'users' },
+        },
+        {
+          path: 'evaluations',
+          name: 'evaluations',
+          component: () => import('@/views/EvaluationsView.vue'),
+          meta: { requiredPermission: 'evals.manage' },
+        },
+        {
+          path: 'settings',
+          name: 'settings',
+          component: () => import('@/views/SettingsView.vue'),
+        },
+        {
+          path: 'admin',
+          redirect: '/',
+        },
+        {
+          path: 'admin/documents',
+          redirect: '/storage',
+        },
+        {
+          path: 'admin/knowledge',
+          redirect: '/storage',
+        },
+        {
+          path: 'admin/users',
+          redirect: '/users',
+        },
+        {
+          path: 'admin/agent',
+          redirect: '/agents',
+        },
+        {
+          path: 'admin/mcp',
+          redirect: '/mcp',
+        },
+        {
+          path: 'admin/audit',
+          redirect: (to) => (to.query.tab === 'usage' ? '/usage' : '/logs'),
         },
       ],
     },
@@ -90,16 +151,16 @@ router.beforeEach(async (to) => {
     return '/login'
   }
   if (to.meta.guest && auth.isLoggedIn) {
-    return auth.isAdmin ? '/admin' : '/'
+    return '/'
   }
   if (to.meta.requiresAdmin && !auth.isAdmin) {
     return '/'
   }
   if (to.meta.requiredPermission && !auth.hasPermission(to.meta.requiredPermission)) {
-    return '/admin'
+    return '/'
   }
   if (to.meta.requiredGroup && !auth.hasGroupPermission(to.meta.requiredGroup)) {
-    return '/admin'
+    return '/'
   }
   return true
 })

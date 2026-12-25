@@ -58,6 +58,19 @@ async def run_process_document(doc_id: str) -> dict[str, Any]:
             doc.error_message = ""
             await db.commit()
             await _publish_doc_status(doc_id, "parsing", 15)
+            from app.services import platform_service
+
+            await platform_service.upsert_job(
+                f"doc-{doc_id[:8]}",
+                job_type="doc_ingest",
+                name=f"{doc.filename} 解析与向量化",
+                status="running",
+                progress=15,
+                processed=0,
+                total=1,
+                target_id=doc_id,
+                log_line="开始解析文档内容",
+            )
 
             file_path = get_doc_storage().resolve_path(doc.storage_key)
             content = await asyncio.to_thread(parse_file, file_path)
@@ -148,6 +161,17 @@ async def run_process_document(doc_id: str) -> dict[str, Any]:
             doc.error_message = ""
             await db.commit()
             await _publish_doc_status(doc_id, "ready", 100, chunk_count=len(chunk_rows))
+            await platform_service.upsert_job(
+                f"doc-{doc_id[:8]}",
+                job_type="doc_ingest",
+                name=f"{doc.filename} 解析与向量化",
+                status="completed",
+                progress=100,
+                processed=len(chunk_rows),
+                total=len(chunk_rows),
+                target_id=doc_id,
+                log_line=f"解析完成，共写入 {len(chunk_rows)} 个分片",
+            )
             return {"status": "ready", "doc_id": doc_id, "chunk_count": len(chunk_rows), "dim": dim}
 
         except Exception as exc:
@@ -161,6 +185,18 @@ async def run_process_document(doc_id: str) -> dict[str, Any]:
                 err_doc.error_message = str(exc)[:500]
                 await db.commit()
             await _publish_doc_status(doc_id, "failed", 0, error=str(exc)[:500])
+            from app.services import platform_service
+
+            await platform_service.upsert_job(
+                f"doc-{doc_id[:8]}",
+                job_type="doc_ingest",
+                name=f"{doc.filename} 解析与向量化",
+                status="failed",
+                progress=0,
+                target_id=doc_id,
+                error_message=str(exc)[:500],
+                log_line=f"ERROR: {str(exc)[:200]}",
+            )
             return {"status": "failed", "doc_id": doc_id, "error": str(exc)[:500]}
 
 
@@ -170,6 +206,19 @@ async def run_reindex_all(job_id: str) -> dict[str, Any]:
         total = (
             await db.execute(select(func.count()).select_from(DocumentChunk))
         ).scalar() or 0
+        from app.services import platform_service
+
+        await platform_service.upsert_job(
+            job_id,
+            job_type="embedding_reindex",
+            name="知识库全量向量重索引",
+            status="running",
+            progress=0,
+            processed=0,
+            total=int(total),
+            target_id=job_id,
+            log_line=f"准备重索引 {total} 个分片",
+        )
         await redis_manager.publish_json(
             REINDEX_PROGRESS_CHANNEL,
             {"job_id": job_id, "stage": "start", "progress": 0, "done": 0, "total": total},
@@ -178,6 +227,17 @@ async def run_reindex_all(job_id: str) -> dict[str, Any]:
             await redis_manager.publish_json(
                 REINDEX_PROGRESS_CHANNEL,
                 {"job_id": job_id, "stage": "done", "progress": 100, "done": 0, "total": 0},
+            )
+            await platform_service.upsert_job(
+                job_id,
+                job_type="embedding_reindex",
+                name="知识库全量向量重索引",
+                status="completed",
+                progress=100,
+                processed=0,
+                total=0,
+                target_id=job_id,
+                log_line="无待重索引分片",
             )
             return {"done": 0, "total": 0, "dim": 0}
 
@@ -227,6 +287,17 @@ async def run_reindex_all(job_id: str) -> dict[str, Any]:
                 "dim": dim,
             },
         )
+        await platform_service.upsert_job(
+            job_id,
+            job_type="embedding_reindex",
+            name="知识库全量向量重索引",
+            status="completed",
+            progress=100,
+            processed=done,
+            total=int(total),
+            target_id=job_id,
+            log_line=f"重索引完成（dim={dim}）",
+        )
         return {"done": done, "total": total, "dim": dim}
 
 
@@ -262,3 +333,11 @@ async def post_chat_memory_task(
     user_id: str, conversation_id: str, user_message: str, assistant_reply: str
 ) -> None:
     await run_post_chat_memory(user_id, conversation_id, user_message, assistant_reply)
+
+
+@broker.task
+async def run_eval_job_task(run_id: str) -> dict[str, Any]:
+    from app.services import platform_service
+
+    return await platform_service.execute_eval_run(run_id)
+

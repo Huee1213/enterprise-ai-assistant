@@ -1,0 +1,166 @@
+# DESIGN.md — 企业 AI 知识助手 v2.5 设计系统规范
+
+本规范定义 **企业 AI 知识助手 v2.5** 的视觉语言、语义色彩 Token、排印系统、布局架构、核心组件及富交互模块（Tiptap v3、CodeMirror 6、ECharts 6）的设计准则。所有 Token 值与 [index.css](frontend/src/styles/index.css) 保持严格一致。
+
+---
+
+## 1. 设计理念与美学基准
+
+融合 **Editorial Paper（编辑纸张阅读感）** 与 **Modern Developer Platform（低噪开发者控制台）** 的双重气质：
+
+- **中性单色优先**：主界面以高对比黑/白/暖灰为骨架，不依赖大面积高饱和品牌色；让内容、引用切片、表格数据与代码本身成为视觉中心。
+- **克制层次感**：优先通过微弱的背景层级（`surface-canvas` / `surface-subtle` / `card` / `surface-pill`）与 `1px` 低对比边框区分区域，避免厚重阴影。
+- **语义色仅表达状态**：仅在运行状态、配额/健康指示灯、HITL 审批警告、正向提升徽章与危险操作中使用 `emerald` / `amber` / `sky` / `destructive` 等语义色。
+- **双主题等质**：浅色（纸感纯净）与深色（暖炭低眩光）均通过 CSS 变量自动切换，ECharts 图表调色板同步响应主题状态。
+
+---
+
+## 2. 色彩系统（Semantic Tokens）
+
+定义于 `frontend/src/styles/index.css`（Tailwind CSS v4 `@theme inline` 映射到语义工具类）。
+
+### 2.1 表面与文字令牌
+
+| Token | 浅色模式 (`:root`) | 深色模式 (`.dark`) | 用途 |
+|-------|--------------------|--------------------|------|
+| `--background` | `#ffffff` | `#111110` | 主工作区画布背景 |
+| `--foreground` | `#171717` | `#f4f4f2` | 主标题、正文、高对比图标 |
+| `--card` | `#ffffff` | `#171716` | 卡片、数据表、编辑器容器 |
+| `--card-foreground` | `#171717` | `#f4f4f2` | 卡片内文字 |
+| `--popover` | `#ffffff` | `#1b1b19` | 下拉菜单、Popover、Tooltip |
+| `--popover-foreground` | `#171717` | `#f4f4f2` | 浮层内文字 |
+| `--primary` | `#141413` | `#f5f5f3` | 主按钮、选中态指示、品牌标 |
+| `--primary-foreground` | `#ffffff` | `#141413` | 主按钮文字 |
+| `--secondary` | `#f3f3f1` | `#1f1f1d` | 次要背景、激活态胶囊 |
+| `--muted` | `#f3f3f1` | `#1f1f1d` | 弱化背景、占位块、禁用底 |
+| `--muted-foreground` | `#6f6f6b` | `#9a9a94` | 次要说明、表头、时间戳、图标 |
+| `--accent` | `#ecece9` | `#262624` | Hover 态、当前导航项背景 |
+| `--destructive` | `#dc2626` | `#ef4444` | 删除/吊销/失败态/停止生成 |
+| `--border` | `#e8e8e5` | `#282826` | 全局 `1px` 分割线与卡片描边 |
+| `--input` | `#e5e5e2` | `#2c2c29` | 输入框描边 |
+| `--ring` | `#171717` | `#d4d4d0` | 键盘焦点环 |
+| `--radius` | `0.75rem` | `0.75rem` | 基础圆角基准（`12px`） |
+
+### 2.2 专属架构表面令牌
+
+| Token | 浅色模式 | 深色模式 | 典型场景 |
+|-------|----------|----------|----------|
+| `--sidebar` | `#f8f8f7` | `#161615` | 左侧导航栏底色（与主画布形成轻阶梯） |
+| `--sidebar-accent` | `#ebebe8` | `#242422` | 侧栏悬停/激活底色 |
+| `--sidebar-border` | `#eaeae7` | `#242422` | 侧栏分割线 |
+| `--surface-canvas` | `#f4f4f2` | `#0c0c0b` | 右侧 Tiptap 画布外围底板、Studio 运行对比区 |
+| `--surface-pill` | `#efefed` | `#1f1f1d` | 新建对话按钮、聊天输入器、用户消息气泡、引用/版本角标 |
+| `--surface-subtle` | `#fafaf9` | `#141413` | 表头底色、Hero 面板、卡片内次级信息块、搜索胶囊 |
+
+### 2.3 语义状态色约定
+
+- **成功 / 在线 / 已就绪 / 生效中 / 候选提升**：`emerald-500` 圆点；徽章 `bg-emerald-500/10 text-emerald-700 dark:text-emerald-400`。
+- **警告 / 待审批（HITL）/ 向量化中 / 排队中**：`amber-500` 圆点；HITL 卡片 `border-amber-500/35 bg-amber-500/5`；状态徽章 `bg-amber-500/15 text-amber-700 dark:text-amber-300`。
+- **运行中（批处理任务）**：`bg-sky-500/10 text-sky-700 dark:text-sky-400`。
+- **失败 / 异常 / 离线 / 危险操作**：`destructive`（`bg-destructive/10 text-destructive`）。
+- **已停用 / 已吊销 / 已拒绝**：`bg-muted text-muted-foreground`。
+
+---
+
+## 3. 字体与排印规范
+
+- **无衬线字体（`--font-sans`）**：`'Inter', 'Noto Sans SC', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif`
+- **等宽字体（`--font-mono`）**：`'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace`
+- **数字对齐**：所有配额百分比、KPI 数值、表格 Token/耗时/切片数、版本号与分页数统一使用 `tabular-nums`。
+
+| 层级 | 字号与字重 | 典型场景 |
+|------|------------|----------|
+| 页面主标题（H1） | `text-xl font-semibold tracking-tight` | 管理/工作台页头 |
+| KPI 大数值 | `text-2xl` / `text-3xl font-bold tracking-tight tabular-nums` | 用量监控、评测中心通过率 |
+| 区块标题（H2） | `text-sm` / `text-base font-semibold` | 图表卡片标题、编辑区标题、弹窗标题 |
+| 正文与对话 | `text-[13.5px] leading-7`（Markdown `leading-[1.75]`） | AI 回复、用户气泡 |
+| 表格与导航 | `text-[13px]` | 侧栏导航项、数据表单元格 |
+| 辅助信息与说明 | `text-xs` / `text-[11.5px]` `text-muted-foreground` | 页头副标题、表头、表单标签 |
+| 元数据与微角标 | `text-[10.5px]` / `text-[10px]` `font-mono` | 模型名、引用得分、Trace ID、`⌘K` 键帽 |
+
+---
+
+## 4. 全局外壳与布局规范
+
+### 4.1 Workspace Shell（`WorkspaceLayout.vue`）
+
+- **整体框架**：`h-screen w-screen overflow-hidden flex`，侧栏固定高度、主列 `min-w-0 flex-1 flex-col overflow-hidden`，各页面独立内部滚动（`h-full overflow-y-auto`）。
+- **左侧导航栏**：展开 `w-[252px]`，收起 `w-[60px]`（`transition-all duration-200`）。
+  - 顶部品牌栏 `h-12`：圆角黑底白字 `A` 徽标 + `企业知识助手` + 收起按钮。
+  - 主操作按钮：全宽圆角胶囊 `+ 新建对话`（`rounded-full bg-surface-pill`）。
+  - 导航分组标签：`text-[11px] font-medium text-muted-foreground`，固定顺序：
+    1. `Create`：智能问答（`/`）、提示词工作台（`/prompts`）、智能体编排（`/agents`）
+    2. `Folders`：对话文件夹树（支持新建文件夹与关键字筛选，默认展开）
+    3. `Manage`（仅 `effectiveIsAdmin` 可见）：知识库存储、MCP 与连接器、用量与配额、日志与追踪、API 密钥、异步任务、成员与权限
+    4. `Optimize`：评测中心（`/evaluations`）
+  - 底部固定区：月度 Token 配额卡片（标题 + 百分比 + `h-1.5` `<Progress>` + 3 个基础设施健康圆点 `PostgreSQL` / `Valkey` / `Taskiq`）+ `系统设置 v2.5`。
+- **顶部工具栏**：高度 `h-12`、`border-b border-border px-4`。
+  - 左侧：工作空间下拉选择器 + `/` + 当前页面标题面包屑。
+  - 右侧：`搜索... ⌘K` 胶囊触发器、`管理员视角 / 成员视角` 切换胶囊、`API Docs` 抽屉触发器、主题切换按钮（`Sun` / `Moon`）、用户头像菜单（`个人资料` / `退出登录`）。
+
+### 4.2 页面容器宽度与分栏阶梯
+
+- **系统设置（`SettingsView`）**：`mx-auto max-w-4xl px-6 py-6 sm:px-10 space-y-6`
+- **提示词中心（`PromptsHubView`）**：`mx-auto max-w-5xl px-6 py-8 sm:px-10 space-y-8`
+- **控制台列表与分析页**（`AgentBuilder`、`Documents`、`AdminMcp`、`UsageAnalytics`、`LogsTrace`、`ApiKeys`、`Batches`、`AdminUsers`、`Evaluations`）：`mx-auto max-w-6xl px-6 py-6 sm:px-10 space-y-6`
+- **智能问答与画布（`ChatView`）**：无外边距全幅分栏（`SplitterGroup`），子工具栏 `h-10`，左聊天栏默认 `46%`（`min-size: 30`）、内文居中 `max-w-2xl`；右画布默认 `54%`（`min-size: 35`）、纸张卡片 `max-w-[740px] min-h-[600px] px-8 py-8`。`<SplitterGroup>` 须绑定 `:key="canvasOpen ? (canvasExpanded ? 'max' : 'split') : 'chat'"` 以确保打开时分栏比例立即生效。
+- **Prompt Studio（`PromptStudioView`）**：全幅 `lg:grid-cols-12` 6/6 左右均分（左侧 CodeMirror 编辑器与温度/变量卡片，右侧 SSE 运行/Compare 面板）。
+
+---
+
+## 5. 组件、圆角与交互模式
+
+- **基础组件库**：统一复用 `src/components/ui/` 中的 shadcn-vue（Reka UI）组件，禁止重新造轮子或编写裸原生弹出层。
+- **圆角阶梯**：
+  - 胶囊按钮、过滤标签、状态徽章、输入发送器：`rounded-full`
+  - 区块卡片、数据表外框、HITL 卡片、编辑器容器、画布纸张：`rounded-2xl`（Prompt Hero：`rounded-3xl`）
+  - 内部子块、图标底托、代码预览框：`rounded-xl` / `rounded-lg`
+- **按钮层级**：
+  - 页面级主操作（创建/上传/保存并发布/发起评测/运行对比）：实心 `Button` + `rounded-full`
+  - 次要操作（Compare/Optimize/新建知识库）：`variant="outline"` + `rounded-full`
+  - 表格行内/卡片底部轻操作：`variant="ghost" size="xs"` / `size="icon-xs"`
+- **数据表规范**：外框 `overflow-hidden rounded-2xl border border-border bg-card`；表头 `border-b border-border bg-surface-subtle text-[11.5px] font-medium text-muted-foreground`；行分割 `divide-y divide-border/70`，悬停 `hover:bg-surface-subtle`。
+- **弹窗与抽屉**：
+  - 创建/表单交互使用 `Dialog`（`sm:max-w-xs` / `sm:max-w-sm` / `sm:max-w-md`）。
+  - 危险删除操作统一复用 `ConfirmDialog.vue`（确认按钮采用 `<Button>`，避免 `AlertDialogAction` 关闭竞态）。
+  - 详情检查（引用切片、优化建议 Diff、调用链瀑布图、任务日志、API 接入指南）统一使用右侧 `Sheet`（`w-[90vw] sm:max-w-md` 或 `w-[92vw] sm:max-w-lg`）。
+- **消息反馈**：所有异步操作结果通过 `vue-sonner` `toast.success` / `toast.info` / `toast.error` 反馈。
+- **HITL 审批卡片**：使用 `rounded-2xl border border-amber-500/35 bg-amber-500/5 p-4`，包含标题、状态胶囊、摘要、等宽参数 `<dl>` 列表以及 `待审批` 状态下的「批准执行」与「拒绝」按钮。
+
+---
+
+## 6. 专业富交互模块规范
+
+### 6.1 Tiptap v3 协作文档画布（`CanvasTiptapEditor.vue`）
+
+- 放置于 `bg-surface-canvas` 背景上的 `bg-card` 纸张容器内，工具栏保持单行清爽（`H1 H2 H3`、`B I`、无序/有序列表、引用、表格、撤销/重做）。
+- 正文排版由 `.tiptap-canvas .ProseMirror` 控制：字号 `14.5px`、行高 `1.75`、最小高度 `420px`；表格采用极简横线（`border-b`），无竖线网格。
+
+### 6.2 CodeMirror 6 提示词编辑器（`PromptCodeMirror.vue`）
+
+- 通过 `MatchDecorator` + `ViewPlugin` 实时识别 `{{variable}}` 并渲染为 `.cm-var-pill` 等宽胶囊（`border border-border bg-secondary px-1.5 py-0.5 font-mono text-[12px]`）。
+- 支持 `{{` 前缀自动补全与自动换行（`EditorView.lineWrapping`），正文最小高度 `320px`。
+
+### 6.3 ECharts 6 单色系图表（`BaseEChart.vue`）
+
+- 统一使用 `BaseEChart.vue` 按需注册 CanvasRenderer 与 `Line / Bar / Pie / Radar`，开启 `autoresize` 与透明背景，字体继承 `'Inter', 'Noto Sans SC', system-ui, sans-serif`。
+- **单色系调色板**（随 `theme.isDark` 动态切换）：
+  - **浅色**：主序列 `#141413`、次序列 `#4E4E4A` / `#878782` / `#C5C5BF`、坐标轴文字 `#6B6B67`、网格线 `rgba(20,20,19,0.07)`、填充 `rgba(20,20,19,0.05)`。
+  - **深色**：主序列 `#F4F4F2`、次序列 `#A8A8A4` / `#70706C` / `#484845`、坐标轴文字 `#A1A19D`、网格线 `rgba(255,255,255,0.08)`、填充 `rgba(244,244,242,0.08)`。
+- **4 类标准图表**：
+  1. **Token 消耗趋势**：平滑折线（输入实线 + 微填充，输出虚线），Y 轴 `{value}M`。
+  2. **模型用量分布**：空心环图（`radius: ['52%', '74%']`），隐藏饼面标签，图例置于底部。
+  3. **TTFT 与 P95 总耗时**：柱线组合（TTFT 圆角柱 `borderRadius: [4,4,0,0]`，P95 平滑折线），Y 轴 `{value}ms`。
+  4. **五维能力雷达（评测中心）**：`radius: '64%'`，基线虚线 `#8C8C88`，候选实线 + 轻面积填充。
+
+---
+
+## 7. 动效、无障碍与代码约束
+
+- **动效系统**：统一复用 `src/styles/index.css` 的 CSS 关键帧与 Vue Transition（`fade`、`page`、`panel-fade`、`slide-down`、`scale-fade`、`drawer-right`），时长控制在 `120–200ms`，并全局支持 `@media (prefers-reduced-motion: reduce)` 降级。
+- **无障碍与键盘体验**：
+  - 仅图标按钮必须具备 `aria-label` 与必要 `title`。
+  - 全局支持 `⌘K` / `Ctrl+K` 唤起命令面板、`ESC` 关闭浮层。
+  - 聊天输入框严格守卫中文输入法合成态（`event.isComposing || event.keyCode === 229`），避免拼音回车误发送；`Shift+Enter` 换行，`Enter` 发送；流式生成时发送按钮切换为 `aria-label="停止响应"` 的红色方形中止按钮。
+- **自定义滚动条**：细窄半透明圆角滑块（全局 `8px`，`textarea` `6px`），遵循 `scrollbar-width: thin`。
+- **模板规范**：Prettier 启用 `semi: false`；禁止在 Vue 模板事件属性中书写多语句表达式，所有复合逻辑必须提取到 `<script setup>` 函数中。

@@ -22,8 +22,13 @@ export async function createEmployee(payload: {
   password: string
   display_name: string
   employee_id: string
+  department?: string
+  role?: 'employee' | 'admin'
 }) {
-  const { data } = await apiClient.post('/users', { ...payload, role: 'employee' })
+  const { data } = await apiClient.post('/users', {
+    ...payload,
+    role: payload.role ?? 'employee',
+  })
   return data
 }
 
@@ -43,6 +48,8 @@ export async function updateUser(
   payload: {
     display_name?: string
     employee_id?: string
+    department?: string
+    role?: string
     avatar_url?: string
     phone?: string
     password?: string

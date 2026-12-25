@@ -1,0 +1,52 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { use } from 'echarts/core'
+import { CanvasRenderer } from 'echarts/renderers'
+import { BarChart, LineChart, PieChart, RadarChart } from 'echarts/charts'
+import {
+  GridComponent,
+  LegendComponent,
+  RadarComponent,
+  TooltipComponent,
+} from 'echarts/components'
+import type { EChartsCoreOption } from 'echarts/core'
+import VChart from 'vue-echarts'
+import { useThemeStore } from '@/stores/theme'
+
+use([
+  CanvasRenderer,
+  LineChart,
+  BarChart,
+  PieChart,
+  RadarChart,
+  GridComponent,
+  TooltipComponent,
+  LegendComponent,
+  RadarComponent,
+])
+
+interface Props {
+  option: EChartsCoreOption
+  height?: string
+}
+
+const props = withDefaults(defineProps<Props>(), {
+  height: '260px',
+})
+
+const theme = useThemeStore()
+const chartTheme = computed(() => (theme.isDark ? 'dark' : undefined))
+const themedOption = computed<EChartsCoreOption>(() => ({
+  backgroundColor: 'transparent',
+  textStyle: {
+    fontFamily: "'Inter', 'Noto Sans SC', system-ui, sans-serif",
+  },
+  ...props.option,
+}))
+</script>
+
+<template>
+  <div class="w-full" :style="{ height: props.height }">
+    <VChart :option="themedOption" :theme="chartTheme" autoresize class="h-full w-full" />
+  </div>
+</template>

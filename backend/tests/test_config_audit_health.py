@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from httpx import AsyncClient
-from tests.conftest import login_as
 
 from app.core.database import AsyncSessionLocal
 from app.services import config_service
+from tests.conftest import login_as
 
 
 async def test_config_secret_encryption_and_mask_preservation(client: AsyncClient) -> None:
