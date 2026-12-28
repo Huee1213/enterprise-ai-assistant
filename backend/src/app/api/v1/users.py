@@ -180,7 +180,7 @@ async def update_user(
         avatar_url=body.avatar_url,
         phone=body.phone,
         department=body.department,
-        role=body.role,
+        role=body.role if admin_user.get("is_super_admin") else None,
         is_active=body.is_active,
     )
     await audit_service.record_audit(

@@ -141,6 +141,7 @@ async def playground_stream(
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await prompt_service.get_prompt(db, prompt_id)
     gen = prompt_service.stream_prompt_playground(
         db,
         prompt_id=prompt_id,
@@ -164,6 +165,7 @@ async def compare_stream(
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    await prompt_service.get_prompt(db, prompt_id)
     gen = prompt_service.stream_prompt_compare(
         db,
         prompt_id=prompt_id,
@@ -172,6 +174,7 @@ async def compare_stream(
         variable_values=body.variable_values,
         model_a=body.model_a,
         model_b=body.model_b,
+        kb_ids=body.kb_ids or None,
     )
     return StreamingResponse(
         gen,

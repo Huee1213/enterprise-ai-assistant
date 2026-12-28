@@ -47,6 +47,32 @@ async def record_audit(
         await db.commit()
 
 
+_MODEL_RATES_PER_M: list[tuple[str, float, float]] = [
+    ("gemini-2.5-flash-lite", 0.10, 0.40),
+    ("gemini-3.1-flash-lite", 0.25, 1.50),
+    ("gpt-4o-mini", 0.15, 0.60),
+    ("deepseek-v3.2", 0.26, 0.38),
+    ("deepseek-chat", 0.26, 0.38),
+    ("gpt-4.1-mini", 0.40, 1.60),
+    ("gpt-4.1", 2.00, 8.00),
+    ("claude-sonnet", 3.00, 15.00),
+]
+
+
+def _estimate_cost_usd_micros(model: str, prompt_tokens: int, completion_tokens: int) -> int:
+    total = prompt_tokens + completion_tokens
+    if total <= 0:
+        return 0
+    model_l = (model or "").lower()
+    in_rate, out_rate = 0.50, 2.00
+    for key, r_in, r_out in _MODEL_RATES_PER_M:
+        if key in model_l:
+            in_rate, out_rate = r_in, r_out
+            break
+    # $1 / 1M tokens == 1 micro-dollar per token
+    return max(1, round(prompt_tokens * in_rate + completion_tokens * out_rate))
+
+
 async def record_llm_usage(
     db: AsyncSession,
     *,
@@ -71,7 +97,7 @@ async def record_llm_usage(
     cost_usd_micros: int = 0,
 ) -> None:
     total = total_tokens or (prompt_tokens + completion_tokens)
-    est_cost = cost_usd_micros or int(prompt_tokens * 2.0 + completion_tokens * 8.0)
+    est_cost = cost_usd_micros or _estimate_cost_usd_micros(model, prompt_tokens, completion_tokens)
     log = LlmUsageLog(
         user_id=user_id,
         username=username,
@@ -381,7 +407,7 @@ async def get_usage_stats(db: AsyncSession, *, days: int = 14) -> dict[str, Any]
     daily_out: list[dict[str, Any]] = []
     for bucket in daily_map.values():
         lats = sorted(bucket["latency_vals"])
-        p95 = lats[int(len(lats) * 0.95) - 1] if lats else 0
+        p95 = lats[max(0, int((len(lats) - 1) * 0.95))] if lats else 0
         ttfts = bucket["ttft_vals"]
         daily_out.append(
             {

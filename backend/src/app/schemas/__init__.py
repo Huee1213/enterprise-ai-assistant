@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # ── Common ────────────────────────────────────────────────────────────────
 
@@ -228,13 +228,20 @@ class RetrievalHit(BaseModel):
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=16000)
+    message: str = Field(default="", max_length=16000)
     conversation_id: str | None = None
     mode: str = "agent"  # agent | rag
     kb_ids: list[str] = Field(default_factory=list)
+    attachment_ids: list[str] = Field(default_factory=list)
     folder_id: str | None = None
     prompt_id: str | None = None
     create_artifact: bool = False
+
+    @model_validator(mode="after")
+    def _ensure_message_or_attachments(self) -> ChatRequest:
+        if not self.message.strip() and not self.attachment_ids:
+            raise ValueError("消息内容和附件不能同时为空")
+        return self
 
 
 class CreateConversationRequest(BaseModel):
@@ -442,7 +449,7 @@ class AgentProfileCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     role_label: str = "Custom"
     description: str = ""
-    model: str = "gpt-4.1"
+    model: str = ""
     temperature: float = Field(default=0.4, ge=0.0, le=2.0)
     max_rounds: int = Field(default=5, ge=1, le=20)
     retrieval_mode: str = "hybrid"

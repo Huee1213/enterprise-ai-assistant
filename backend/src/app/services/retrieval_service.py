@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from typing import Any
 
 import httpx
@@ -19,6 +20,35 @@ from app.services import config_service, embedding_service
 logger = structlog.get_logger(__name__)
 
 _local_reranker_cache: dict[str, Any] = {}
+_SAFE_TS_TOKEN_RE = re.compile(r"[\w\u4e00-\u9fff]+")
+_LEX_STOPWORDS = frozenset(
+    {
+        "的", "了", "是", "吗", "呢", "啊", "吧", "呀", "么", "在", "有", "和", "与", "或",
+        "为", "我", "你", "他", "她", "它", "这", "那", "也", "都", "就", "把", "被", "给",
+        "什么", "多少", "请问", "怎么", "如何", "哪些", "哪个", "哪里", "有没有", "是否", "能否",
+        "可以", "告诉", "一下", "一下吗", "一个", "我们", "你们", "他们",
+        "a", "an", "the", "is", "are", "was", "were", "be", "to", "of", "in", "on", "for",
+        "with", "and", "or", "at", "by", "what", "how", "which", "who", "where", "when",
+        "do", "does", "did", "can", "could", "would", "please",
+    }
+)
+
+
+def _build_or_tsquery(query_tokens: str, *, max_terms: int = 24) -> str:
+    """Build a safe OR-joined PostgreSQL `simple` tsquery from space-delimited jieba tokens."""
+    raw_terms = _SAFE_TS_TOKEN_RE.findall((query_tokens or "").lower())
+    seen: set[str] = set()
+    filtered: list[str] = []
+    fallback: list[str] = []
+    for tok in raw_terms:
+        if not tok or tok in seen:
+            continue
+        seen.add(tok)
+        fallback.append(tok)
+        if tok not in _LEX_STOPWORDS:
+            filtered.append(tok)
+    chosen = (filtered or fallback)[:max_terms]
+    return " | ".join(chosen)
 
 
 async def get_allowed_kb_ids(
@@ -107,8 +137,9 @@ async def _retrieve_postgres(
     candidate_k: int,
     limit: int,
 ) -> list[dict[str, Any]]:
+    ts_query = _build_or_tsquery(query_tokens)
     use_vec = mode in ("hybrid", "vector") and bool(query_vec) and 1 <= query_dim <= 4000
-    use_lex = mode in ("hybrid", "keyword") and bool(query_tokens.strip())
+    use_lex = mode in ("hybrid", "keyword") and bool(ts_query)
 
     if not use_vec and not use_lex:
         return []
@@ -151,14 +182,14 @@ async def _retrieve_postgres(
         )
 
     if use_lex:
-        params["qtokens"] = query_tokens
+        params["qtsquery"] = ts_query
         ctes.append(
             """lexical AS (
                 SELECT id,
-                       ROW_NUMBER() OVER (ORDER BY ts_rank_cd(search_vector, plainto_tsquery('simple', :qtokens)) DESC) AS rank,
-                       ts_rank_cd(search_vector, plainto_tsquery('simple', :qtokens)) AS lex_score
+                       ROW_NUMBER() OVER (ORDER BY ts_rank_cd(search_vector, to_tsquery('simple', :qtsquery)) DESC) AS rank,
+                       ts_rank_cd(search_vector, to_tsquery('simple', :qtsquery)) AS lex_score
                 FROM document_chunks
-                WHERE kb_id = ANY(:kb_ids) AND search_vector @@ plainto_tsquery('simple', :qtokens)
+                WHERE kb_id = ANY(:kb_ids) AND search_vector @@ to_tsquery('simple', :qtsquery)
                 ORDER BY lex_score DESC
                 LIMIT :candidate_k
             )"""

@@ -146,3 +146,137 @@ async def test_mcp_server_crud_and_header_masking(client: AsyncClient) -> None:
 
     dele = await client.delete(f"/api/v1/mcp/servers/{srv['id']}", headers=hdr)
     assert dele.status_code == 200
+
+
+async def test_agent_multi_turn_no_duplicate_system_and_no_double_tokens(db_session) -> None:
+    from langchain_core.messages import AIMessageChunk, SystemMessage
+
+    await init_checkpointer()
+    captured_calls: list[list[Any]] = []
+
+    class _RecordingStreamLLM:
+        def bind_tools(self, _tools: list[Any]) -> _RecordingStreamLLM:
+            return self
+
+        async def ainvoke(self, messages: list[Any]) -> AIMessage:
+            captured_calls.append(list(messages))
+            turn = len(captured_calls)
+            return AIMessage(
+                content=f"turn-{turn}-ok",
+                usage_metadata={
+                    "input_tokens": 100,
+                    "output_tokens": 25,
+                    "total_tokens": 125,
+                },
+            )
+
+        async def astream(self, messages: list[Any]):
+            captured_calls.append(list(messages))
+            turn = len(captured_calls)
+            yield AIMessageChunk(
+                content=f"turn-{turn}-ok",
+                usage_metadata={
+                    "input_tokens": 100,
+                    "output_tokens": 25,
+                    "total_tokens": 125,
+                },
+            )
+
+    cfg = {
+        "system_prompt": "系统指令",
+        "enable_knowledge_search": False,
+        "enable_web_search": False,
+        "enable_summarize": False,
+        "enable_time_tool": False,
+        "enable_mcp_tools": False,
+        "enable_checkpointer": True,
+        "enable_hitl": False,
+        "max_tool_rounds": 3,
+    }
+    llm = _RecordingStreamLLM()
+
+    usage_1: dict[str, Any] = {}
+    async for ev, data in agent_graph.stream_agent_turn(
+        db_session,
+        query="第一轮问题",
+        conversation_id="conv-dedup-test",
+        cfg=cfg,
+        allowed_kb_ids=[],
+        memory_context="",
+        recent_history=[],
+        llm_override=llm,
+        mcp_tools_override=[],
+    ):
+        if ev == "_summary":
+            usage_1 = data["usage"]
+
+    assert usage_1["prompt_tokens"] == 100
+    assert usage_1["completion_tokens"] == 25
+
+    usage_2: dict[str, Any] = {}
+    async for ev, data in agent_graph.stream_agent_turn(
+        db_session,
+        query="第二轮问题",
+        conversation_id="conv-dedup-test",
+        cfg=cfg,
+        allowed_kb_ids=[],
+        memory_context="",
+        recent_history=[
+            {"role": "user", "content": "第一轮问题"},
+            {"role": "assistant", "content": "turn-1-ok"},
+        ],
+        llm_override=llm,
+        mcp_tools_override=[],
+    ):
+        if ev == "_summary":
+            usage_2 = data["usage"]
+
+    assert len(captured_calls) >= 2
+    second_turn_msgs = captured_calls[1]
+    sys_msgs = [m for m in second_turn_msgs if isinstance(m, SystemMessage)]
+    assert len(sys_msgs) == 1
+    turn1_human_count = sum(1 for m in second_turn_msgs if getattr(m, "content", "") == "第一轮问题")
+    assert turn1_human_count == 1
+    assert usage_2["prompt_tokens"] == 100
+    assert usage_2["completion_tokens"] == 25
+
+
+async def test_mcp_hitl_tools_per_tool_override(monkeypatch) -> None:
+    from types import SimpleNamespace
+
+    from app.agent import mcp_client
+
+    @tool("safe_read")
+    async def safe_read() -> str:
+        """Read-only tool."""
+        return "ok"
+
+    @tool("danger_write")
+    async def danger_write() -> str:
+        """Mutating tool."""
+        return "written"
+
+    class _FakeMCPClient:
+        def __init__(self, _conns: dict[str, Any]) -> None:
+            pass
+
+        async def get_tools(self) -> list[Any]:
+            return [safe_read, danger_write]
+
+    monkeypatch.setattr("langchain_mcp_adapters.client.MultiServerMCPClient", _FakeMCPClient)
+
+    srv = SimpleNamespace(
+        id="srv-hitl",
+        name="ops",
+        enabled=True,
+        transport="streamable_http",
+        url="https://example.com/mcp",
+        headers_encrypted="",
+        timeout_seconds=10,
+        require_approval=False,
+        hitl_tools=["danger_write"],
+    )
+    loaded = await mcp_client.load_enabled_mcp_tools([srv])
+    by_name = {item.tool.name: item.require_approval for item in loaded}
+    assert by_name == {"safe_read": False, "danger_write": True}
+

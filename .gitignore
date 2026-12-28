@@ -29,6 +29,7 @@ Thumbs.db
 
 # Docker
 docker-data/
+docker-compose.override.yml
 
 # Runtime data (generated)
 searxng/settings.yml

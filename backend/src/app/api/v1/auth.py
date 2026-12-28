@@ -131,6 +131,7 @@ async def update_profile(
         password=body.password,
         avatar_url=body.avatar_url,
         phone=body.phone,
+        department=body.department,
     )
     await audit_service.record_audit(
         db,

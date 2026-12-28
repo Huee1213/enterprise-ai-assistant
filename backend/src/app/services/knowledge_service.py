@@ -13,7 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.exceptions import BadRequestError, ForbiddenError, NotFoundError
 from app.core.storage import get_doc_storage
-from app.documents.parser import SUPPORTED_EXTENSIONS
+from app.documents.parser import (
+    CSV_EXTENSIONS,
+    HTML_EXTENSIONS,
+    SUPPORTED_EXTENSIONS,
+    TEXT_EXTENSIONS,
+)
 from app.models.knowledge import Document, DocumentChunk, KBMember, KnowledgeBase
 from app.models.user import User
 from app.services.retrieval_service import get_allowed_kb_ids
@@ -259,7 +264,7 @@ async def create_document_record(
     if not kb:
         raise NotFoundError("知识库不存在")
 
-    safe_name = Path(filename).name or "document.txt"
+    safe_name = Path(filename.replace("\\", "/")).name or "document.txt"
     ext = Path(safe_name).suffix.lower()
     if ext not in SUPPORTED_EXTENSIONS:
         raise BadRequestError(
@@ -317,7 +322,7 @@ async def get_document_detail(
     ).scalars().all()
 
     original_content = ""
-    if doc.content_type in ("txt", "md", "csv", "html"):
+    if f".{doc.content_type}" in (TEXT_EXTENSIONS | HTML_EXTENSIONS | CSV_EXTENSIONS):
         try:
             raw = await get_doc_storage().read_bytes(doc.storage_key)
             original_content = raw.decode("utf-8", errors="replace")

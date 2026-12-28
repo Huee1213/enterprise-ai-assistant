@@ -290,6 +290,9 @@ async def save_artifact_to_kb(
     kb = (await db.execute(select(KnowledgeBase).where(KnowledgeBase.id == kb_id))).scalar_one_or_none()
     if not kb:
         raise NotFoundError("目标知识库不存在")
+    from app.services import knowledge_service
+
+    await knowledge_service.assert_kb_access(db, kb_id, user, admin_bypass=True)
 
     md = a.content_markdown or html_to_markdown_simple(a.content_html) or a.title
     raw_bytes = md.encode("utf-8")

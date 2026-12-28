@@ -274,6 +274,20 @@ async def test_agents_evals_and_jobs_retry(client: AsyncClient) -> None:
     assert upd_agent.status_code == 200
     assert upd_agent.json()["temperature"] == 0.2
 
+    await client.put(
+        "/api/v1/agent/config",
+        json={"config": {"llm_model": "google/gemini-2.5-flash-lite"}},
+        headers=headers,
+    )
+    auto_agent = await client.post(
+        "/api/v1/agents",
+        json={"name": "自动继承模型专员"},
+        headers=headers,
+    )
+    assert auto_agent.status_code == 201
+    assert auto_agent.json()["model"] == "google/gemini-2.5-flash-lite"
+    await client.post("/api/v1/agent/config/reset", json={}, headers=headers)
+
     # Eval dataset & run
     ds = await client.post(
         "/api/v1/evals/datasets",
@@ -471,3 +485,120 @@ async def test_workspaces_hitl_and_parity(client: AsyncClient) -> None:
         assert "department" in usage["by_user"][0]
 
 
+@pytest.mark.asyncio
+async def test_prompt_playground_with_kb_and_missing_404(client: AsyncClient) -> None:
+    headers = await _auth_headers(client)
+
+    kb_resp = await client.post(
+        "/api/v1/knowledge/bases",
+        json={"name": "提示词调试库", "visibility": "public"},
+        headers=headers,
+    )
+    assert kb_resp.status_code == 201
+    kb_id = kb_resp.json()["id"]
+
+    up = await client.post(
+        f"/api/v1/knowledge/bases/{kb_id}/documents/upload",
+        files={"file": ("policy.txt", "报销审批时限为 3 个工作日。".encode(), "text/plain")},
+        headers=headers,
+    )
+    assert up.status_code == 202
+
+    created = await client.post(
+        "/api/v1/prompts",
+        json={
+            "name": "KB 调试模板",
+            "system_message": "请依据企业知识库回答问题。",
+        },
+        headers=headers,
+    )
+    assert created.status_code == 201
+    pid = created.json()["id"]
+
+    pg = await client.post(
+        f"/api/v1/prompts/{pid}/playground/stream",
+        json={"message": "报销审批时限是多久？", "kb_ids": [kb_id]},
+        headers=headers,
+    )
+    assert pg.status_code == 200, pg.text
+    assert '"event": "token"' in pg.text
+    assert '"event": "done"' in pg.text
+
+    cmp_kb = await client.post(
+        f"/api/v1/prompts/{pid}/compare/stream",
+        json={"message": "报销审批时限是多久？", "kb_ids": [kb_id]},
+        headers=headers,
+    )
+    assert cmp_kb.status_code == 200, cmp_kb.text
+    assert '"event": "done"' in cmp_kb.text
+
+    # Missing prompt must return HTTP 404 before opening SSE stream
+    missing_pg = await client.post(
+        "/api/v1/prompts/missing-prompt-id/playground/stream",
+        json={"message": "hello"},
+        headers=headers,
+    )
+    assert missing_pg.status_code == 404
+
+    missing_cmp = await client.post(
+        "/api/v1/prompts/missing-prompt-id/compare/stream",
+        json={"message": "hello"},
+        headers=headers,
+    )
+    assert missing_cmp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_audit_cost_estimation_and_role_escalation_guard(client: AsyncClient) -> None:
+    from app.services import audit_service
+
+    # google/gemini-2.5-flash-lite: $0.10 / M input, $0.40 / M output
+    gemini_micros = audit_service._estimate_cost_usd_micros(
+        "google/gemini-2.5-flash-lite", 1_000_000, 1_000_000
+    )
+    assert gemini_micros == 500_000
+
+    # openai/gpt-4o-mini: $0.15 / M input, $0.60 / M output
+    mini_micros = audit_service._estimate_cost_usd_micros(
+        "openai/gpt-4o-mini", 1_000_000, 1_000_000
+    )
+    assert mini_micros == 750_000
+
+    # Role escalation blocked for delegated non-super-admin
+    admin_headers = await _auth_headers(client)
+    sub_admin = await client.post(
+        "/api/v1/users",
+        json={
+            "username": "sub_mgr",
+            "password": "Password123!",
+            "display_name": "部门管理员",
+            "employee_id": "ADM-800001",
+            "role": "admin",
+            "permissions": ["users.manage", "users.view"],
+        },
+        headers=admin_headers,
+    )
+    assert sub_admin.status_code == 201, sub_admin.text
+
+    member = await client.post(
+        "/api/v1/users",
+        json={
+            "username": "regular_emp",
+            "password": "Password123!",
+            "display_name": "普通员工",
+            "employee_id": "EMP-800002",
+            "role": "user",
+        },
+        headers=admin_headers,
+    )
+    assert member.status_code == 201, member.text
+    member_id = member.json()["id"]
+
+    sub_tok = await login_as(client, "sub_mgr", "Password123!")
+    sub_hdr = {"Authorization": f"Bearer {sub_tok['access_token']}"}
+    escalate = await client.put(
+        f"/api/v1/users/{member_id}",
+        json={"role": "admin"},
+        headers=sub_hdr,
+    )
+    assert escalate.status_code == 403

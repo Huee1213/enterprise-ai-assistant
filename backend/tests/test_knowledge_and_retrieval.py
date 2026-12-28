@@ -94,3 +94,93 @@ async def test_multi_kb_acl_ingestion_and_retrieve_test(client: AsyncClient) -> 
         json={"query": "收购计划", "kb_ids": [secret_kb_id], "mode": "keyword"},
     )
     assert bob_hits.status_code == 403
+
+
+def _build_minimal_pptx_bytes(slide_text: str) -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    slide_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"'
+        ' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        "<p:cSld><p:spTree><p:sp><p:txBody>"
+        f"<a:p><a:r><a:t>{slide_text}</a:t></a:r></a:p>"
+        "</p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+    )
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("ppt/slides/slide1.xml", slide_xml)
+    return buf.getvalue()
+
+
+def test_parser_common_formats(tmp_path) -> None:
+    from app.documents.parser import parse_file
+
+    pptx_path = tmp_path / "deck.pptx"
+    pptx_path.write_bytes(_build_minimal_pptx_bytes("季度汇报核心结论"))
+    assert "幻灯片 1" in parse_file(pptx_path)
+    assert "季度汇报核心结论" in parse_file(pptx_path)
+
+    tsv_path = tmp_path / "data.tsv"
+    tsv_path.write_text("部门\t预算\n研发\t100万\n", encoding="utf-8")
+    assert "研发 | 100万" in parse_file(tsv_path)
+
+    json_path = tmp_path / "cfg.json"
+    json_path.write_text('{"name": "assistant"}', encoding="utf-8")
+    assert '"name": "assistant"' in parse_file(json_path)
+
+    htm_path = tmp_path / "page.htm"
+    htm_path.write_text("<html><body><h1>标题</h1><script>bad()</script><p>正文</p></body></html>", encoding="utf-8")
+    parsed_htm = parse_file(htm_path)
+    assert "标题" in parsed_htm and "正文" in parsed_htm and "bad()" not in parsed_htm
+
+    py_path = tmp_path / "sample.py"
+    py_path.write_text("def greet():\n    return 'hi'\n", encoding="utf-8")
+    assert "def greet():" in parse_file(py_path)
+
+
+async def test_bulk_upload_with_folder_paths(client: AsyncClient) -> None:
+    admin_auth = await login_as(client)
+    ahdr = {"Authorization": f"Bearer {admin_auth['access_token']}"}
+    kbs_admin = (await client.get("/api/v1/knowledge/bases", headers=ahdr)).json()
+    kb_id = kbs_admin[0]["id"]
+
+    pptx_bytes = _build_minimal_pptx_bytes("项目周报")
+    resp = await client.post(
+        f"/api/v1/knowledge/bases/{kb_id}/documents/upload-bulk",
+        headers=ahdr,
+        files=[
+            ("files", ("docs/sub/guide.md", b"# Guide\n\nHello folder.", "text/markdown")),
+            (
+                "files",
+                (
+                    "reports\\deck.pptx",
+                    pptx_bytes,
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                ),
+            ),
+        ],
+    )
+    assert resp.status_code == 202, resp.text
+    payload = resp.json()
+    assert payload["total"] == 2
+    assert payload["success"] == 2
+    assert payload["failed"] == 0
+    names = sorted(item["filename"] for item in payload["results"])
+    assert names == ["deck.pptx", "guide.md"]
+
+
+def test_build_or_tsquery_filters_stopwords_and_sanitizes() -> None:
+    from app.services.retrieval_service import _build_or_tsquery
+
+    q = _build_or_tsquery("一线 城市 住宿 上限 是 多少 & (test!)")
+    terms = [t.strip() for t in q.split("|")]
+    assert "一线" in terms
+    assert "住宿" in terms
+    assert "上限" in terms
+    assert "test" in terms
+    assert "是" not in terms
+    assert "多少" not in terms
+    assert "&" not in q and "(" not in q and ")" not in q
+

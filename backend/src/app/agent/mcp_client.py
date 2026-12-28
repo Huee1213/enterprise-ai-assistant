@@ -92,13 +92,14 @@ async def load_enabled_mcp_tools(servers: list[McpServer]) -> list[LoadedMcpTool
             tools = await asyncio.wait_for(
                 client.get_tools(), timeout=max(5, int(srv.timeout_seconds or 30))
             )
+            hitl_set = set(srv.hitl_tools or []) if isinstance(srv.hitl_tools, list) else set()
             for t in tools:
                 loaded.append(
                     LoadedMcpTool(
                         tool=t,
                         server_id=srv.id,
                         server_name=srv.name,
-                        require_approval=bool(srv.require_approval),
+                        require_approval=bool(srv.require_approval) or (t.name in hitl_set),
                     )
                 )
         except Exception as exc:

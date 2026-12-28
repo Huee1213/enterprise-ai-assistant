@@ -241,64 +241,86 @@ async def run_reindex_all(job_id: str) -> dict[str, Any]:
             )
             return {"done": 0, "total": 0, "dim": 0}
 
-        chunks = (
-            await db.execute(select(DocumentChunk).order_by(DocumentChunk.created_at.asc()))
-        ).scalars().all()
-        batch_size = 32
-        done = 0
-        dim = 0
-        for i in range(0, len(chunks), batch_size):
-            batch = chunks[i : i + batch_size]
-            vectors, b_dim, model_name = await embedding_service.embed_texts(
-                [c.content for c in batch], cfg
-            )
-            if b_dim:
-                dim = b_dim
-            for ch, vec in zip(batch, vectors, strict=False):
-                ch.embedding = vec
-                ch.embedding_dim = b_dim
-                ch.embedding_model = model_name
-            await db.commit()
-            done += len(batch)
-            pct = round((done / total) * 100)
+        try:
+            chunks = (
+                await db.execute(select(DocumentChunk).order_by(DocumentChunk.created_at.asc()))
+            ).scalars().all()
+            batch_size = 32
+            done = 0
+            dim = 0
+            for i in range(0, len(chunks), batch_size):
+                batch = chunks[i : i + batch_size]
+                vectors, b_dim, model_name = await embedding_service.embed_texts(
+                    [c.content for c in batch], cfg
+                )
+                if b_dim:
+                    dim = b_dim
+                for ch, vec in zip(batch, vectors, strict=False):
+                    ch.embedding = vec
+                    ch.embedding_dim = b_dim
+                    ch.embedding_model = model_name
+                await db.commit()
+                done += len(batch)
+                pct = round((done / total) * 100)
+                await redis_manager.publish_json(
+                    REINDEX_PROGRESS_CHANNEL,
+                    {
+                        "job_id": job_id,
+                        "stage": "reindexing",
+                        "progress": pct,
+                        "done": done,
+                        "total": total,
+                        "dim": dim,
+                    },
+                )
+
+            if dim > 0 and is_postgres_session(db):
+                await ensure_hnsw_index(db, dim)
+
             await redis_manager.publish_json(
                 REINDEX_PROGRESS_CHANNEL,
                 {
                     "job_id": job_id,
-                    "stage": "reindexing",
-                    "progress": pct,
+                    "stage": "done",
+                    "progress": 100,
                     "done": done,
                     "total": total,
                     "dim": dim,
                 },
             )
-
-        if dim > 0 and is_postgres_session(db):
-            await ensure_hnsw_index(db, dim)
-
-        await redis_manager.publish_json(
-            REINDEX_PROGRESS_CHANNEL,
-            {
-                "job_id": job_id,
-                "stage": "done",
-                "progress": 100,
-                "done": done,
-                "total": total,
-                "dim": dim,
-            },
-        )
-        await platform_service.upsert_job(
-            job_id,
-            job_type="embedding_reindex",
-            name="知识库全量向量重索引",
-            status="completed",
-            progress=100,
-            processed=done,
-            total=int(total),
-            target_id=job_id,
-            log_line=f"重索引完成（dim={dim}）",
-        )
-        return {"done": done, "total": total, "dim": dim}
+            await platform_service.upsert_job(
+                job_id,
+                job_type="embedding_reindex",
+                name="知识库全量向量重索引",
+                status="completed",
+                progress=100,
+                processed=done,
+                total=int(total),
+                target_id=job_id,
+                log_line=f"重索引完成（dim={dim}）",
+            )
+            return {"done": done, "total": total, "dim": dim}
+        except Exception as exc:
+            await db.rollback()
+            err_msg = str(exc)[:500]
+            logger.exception("reindex_all_failed", job_id=job_id, error=err_msg)
+            await redis_manager.publish_json(
+                REINDEX_PROGRESS_CHANNEL,
+                {"job_id": job_id, "stage": "error", "error": err_msg},
+            )
+            await platform_service.upsert_job(
+                job_id,
+                job_type="embedding_reindex",
+                name="知识库全量向量重索引",
+                status="failed",
+                progress=0,
+                processed=0,
+                total=int(total),
+                target_id=job_id,
+                error_message=err_msg,
+                log_line=f"ERROR: {err_msg[:200]}",
+            )
+            raise
 
 
 async def run_post_chat_memory(

@@ -131,6 +131,37 @@ async def get_prompt(db: AsyncSession, prompt_id: str) -> dict[str, Any]:
     return _serialize_prompt(p, versions)
 
 
+def resolve_default_model(cfg: dict[str, Any]) -> str:
+    return str(cfg.get("llm_model") or "gpt-4.1").strip() or "gpt-4.1"
+
+
+def resolve_compare_model_b(cfg: dict[str, Any], model_a: str) -> str:
+    provider = str(cfg.get("llm_provider") or "").lower().strip()
+    api_base = str(cfg.get("llm_api_base") or "").lower().strip()
+    if provider == "openrouter" or "openrouter.ai" in api_base:
+        return (
+            "google/gemini-2.5-flash-lite"
+            if model_a == "openai/gpt-4o-mini"
+            else "openai/gpt-4o-mini"
+        )
+    return "claude-sonnet-4.5"
+
+
+def _extract_chunk_text(chunk: Any) -> str:
+    content = getattr(chunk, "content", "")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for blk in content:
+            if isinstance(blk, str):
+                parts.append(blk)
+            elif isinstance(blk, dict) and blk.get("type") == "text":
+                parts.append(str(blk.get("text") or ""))
+        return "".join(parts)
+    return ""
+
+
 async def create_prompt(
     db: AsyncSession,
     *,
@@ -145,7 +176,10 @@ async def create_prompt(
     var_values = dict(data.get("variable_values") or {})
     for v in vars_list:
         var_values.setdefault(v, "")
-    raw_mc = data.get("model_config") or data.get("model_config_data") or {}
+    raw_mc = dict(data.get("model_config") or data.get("model_config_data") or {})
+    if not raw_mc.get("model"):
+        cfg = await config_service.get_effective_config(db)
+        raw_mc["model"] = resolve_default_model(cfg)
     model_cfg = {**DEFAULT_MODEL_CONFIG, **raw_mc}
 
     p = PromptTemplate(
@@ -398,21 +432,33 @@ async def _run_single_model_text(
     message: str,
     cfg: dict[str, Any],
     context_note: str = "",
+    temperature: float | None = None,
+    max_tokens: int | None = None,
 ) -> AsyncGenerator[tuple[str, Any], None]:
     t0 = time.perf_counter()
     if _llm_configured(cfg):
         run_cfg = {**cfg, "llm_model": model_name or cfg.get("llm_model")}
+        if temperature is not None:
+            run_cfg["llm_temperature"] = float(temperature)
+        if max_tokens is not None and int(max_tokens) > 0:
+            run_cfg["llm_max_tokens"] = int(max_tokens)
         llm = build_chat_model(run_cfg, streaming=True)
         msgs = [SystemMessage(content=rendered_system + context_note), HumanMessage(content=message)]
         full = ""
         ttft = 0
+        prompt_tokens = 0
+        completion_tokens = 0
         async for chunk in llm.astream(msgs):
-            delta = str(getattr(chunk, "content", "") or "")
+            delta = _extract_chunk_text(chunk)
             if delta:
                 if ttft == 0:
                     ttft = int((time.perf_counter() - t0) * 1000)
                 full += delta
                 yield ("token", delta)
+            um = getattr(chunk, "usage_metadata", None) or {}
+            if isinstance(um, dict) and um:
+                prompt_tokens = max(prompt_tokens, int(um.get("input_tokens") or 0))
+                completion_tokens = max(completion_tokens, int(um.get("output_tokens") or 0))
         latency = int((time.perf_counter() - t0) * 1000)
         yield (
             "meta",
@@ -420,8 +466,8 @@ async def _run_single_model_text(
                 "model": run_cfg["llm_model"],
                 "latency_ms": latency,
                 "ttft_ms": ttft or latency,
-                "prompt_tokens": max(1, len(rendered_system + message) // 3),
-                "completion_tokens": max(1, len(full) // 3),
+                "prompt_tokens": prompt_tokens or max(1, len(rendered_system + message) // 3),
+                "completion_tokens": completion_tokens or max(1, len(full) // 3),
                 "text": full,
             },
         )
@@ -470,29 +516,45 @@ async def stream_prompt_playground(
     cfg = await config_service.get_effective_config(db)
     merged_vars = {**(p.variable_values or {}), **(variable_values or {})}
     rendered = render_template(p.system_message, merged_vars)
-    model_name = model_override or (p.model_cfg or {}).get("model") or str(cfg.get("llm_model") or "gpt-4.1")
+    p_mc = p.model_cfg if isinstance(p.model_cfg, dict) else {}
+    model_name = model_override or p_mc.get("model") or resolve_default_model(cfg)
+    p_temp = p_mc.get("temperature")
+    p_max_tokens = p_mc.get("max_tokens")
 
     context_note = ""
     sources_used: list[str] = []
     if kb_ids:
-        hits = await retrieval_service.hybrid_retrieve(db, query=message, kb_ids=kb_ids, cfg=cfg, top_k=4)
+        allowed_kbs = await retrieval_service.get_allowed_kb_ids(
+            db, user, kb_ids, admin_bypass=False
+        )
+        hits = await retrieval_service.retrieve(
+            db, query=message, allowed_kb_ids=allowed_kbs, cfg=cfg, top_k=4
+        )
         if hits:
             sources_used = [h["source"] for h in hits]
             snippet = "\n".join(f"[{h['source']}] {h['content'][:220]}" for h in hits)
             context_note = f"\n\n## 参考知识库切片\n{snippet}"
 
     meta: dict[str, Any] = {}
-    async for ev, payload in _run_single_model_text(
-        model_name=model_name,
-        rendered_system=rendered,
-        message=message,
-        cfg=cfg,
-        context_note=context_note,
-    ):
-        if ev == "token":
-            yield _sse("token", payload)
-        else:
-            meta = payload
+    error_msg = ""
+    try:
+        async for ev, payload in _run_single_model_text(
+            model_name=model_name,
+            rendered_system=rendered,
+            message=message,
+            cfg=cfg,
+            context_note=context_note,
+            temperature=float(p_temp) if p_temp is not None else None,
+            max_tokens=int(p_max_tokens) if p_max_tokens is not None else None,
+        ):
+            if ev == "token":
+                yield _sse("token", payload)
+            else:
+                meta = payload
+    except Exception as exc:
+        error_msg = str(exc)[:240]
+        logger.warning("prompt_playground_stream_error", error=error_msg)
+        yield _sse("error", {"message": error_msg})
 
     async with AsyncSessionLocal() as log_db:
         await audit_service.record_llm_usage(
@@ -509,7 +571,8 @@ async def stream_prompt_playground(
             completion_tokens=int(meta.get("completion_tokens") or 0),
             ttft_ms=int(meta.get("ttft_ms") or 0),
             latency_ms=int(meta.get("latency_ms") or 0),
-            status="ok",
+            status="error" if error_msg else "ok",
+            error_message=error_msg,
             query_preview=message[:280],
             trace_detail={
                 "prompt_name": p.name,
@@ -518,7 +581,8 @@ async def stream_prompt_playground(
                 "variables": merged_vars,
             },
         )
-    yield _sse("usage", {k: v for k, v in meta.items() if k != "text"})
+    if meta:
+        yield _sse("usage", {k: v for k, v in meta.items() if k != "text"})
     yield _sse("done", {"prompt_id": prompt_id})
 
 
@@ -531,6 +595,7 @@ async def stream_prompt_compare(
     variable_values: dict[str, Any],
     model_a: str | None = None,
     model_b: str | None = None,
+    kb_ids: list[str] | None = None,
 ) -> AsyncGenerator[str, None]:
     p = (
         await db.execute(select(PromptTemplate).where(PromptTemplate.id == prompt_id))
@@ -540,11 +605,27 @@ async def stream_prompt_compare(
     cfg = await config_service.get_effective_config(db)
     merged_vars = {**(p.variable_values or {}), **(variable_values or {})}
     rendered = render_template(p.system_message, merged_vars)
-    m_a = model_a or (p.model_cfg or {}).get("model") or str(cfg.get("llm_model") or "gpt-4.1")
-    m_b = model_b or "claude-sonnet-4.5"
+    p_mc = p.model_cfg if isinstance(p.model_cfg, dict) else {}
+    m_a = model_a or p_mc.get("model") or resolve_default_model(cfg)
+    m_b = model_b or resolve_compare_model_b(cfg, m_a)
+    p_temp = p_mc.get("temperature")
+    p_max_tokens = p_mc.get("max_tokens")
+
+    context_note = ""
+    if kb_ids:
+        allowed_kbs = await retrieval_service.get_allowed_kb_ids(
+            db, user, kb_ids, admin_bypass=False
+        )
+        hits = await retrieval_service.retrieve(
+            db, query=message, allowed_kb_ids=allowed_kbs, cfg=cfg, top_k=4
+        )
+        if hits:
+            snippet = "\n".join(f"[{h['source']}] {h['content'][:220]}" for h in hits)
+            context_note = f"\n\n## 参考知识库切片\n{snippet}"
 
     queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
     metas: dict[str, dict[str, Any]] = {}
+    errors: dict[str, str] = {}
 
     async def _pump(side: str, model_name: str) -> None:
         try:
@@ -553,6 +634,9 @@ async def stream_prompt_compare(
                 rendered_system=rendered,
                 message=message,
                 cfg=cfg,
+                context_note=context_note,
+                temperature=float(p_temp) if p_temp is not None else None,
+                max_tokens=int(p_max_tokens) if p_max_tokens is not None else None,
             ):
                 if ev == "token":
                     await queue.put((f"token_{side}", payload))
@@ -560,7 +644,9 @@ async def stream_prompt_compare(
                     metas[side] = payload
                     await queue.put((f"meta_{side}", {k: v for k, v in payload.items() if k != "text"}))
         except Exception as exc:
-            await queue.put((f"error_{side}", {"message": str(exc)[:200]}))
+            err_msg = str(exc)[:240]
+            errors[side] = err_msg
+            await queue.put((f"error_{side}", {"message": err_msg}))
         finally:
             await queue.put((f"_end_{side}", None))
 
@@ -578,6 +664,7 @@ async def stream_prompt_compare(
     async with AsyncSessionLocal() as log_db:
         for side, fallback_m in (("a", m_a), ("b", m_b)):
             m = metas.get(side) or {}
+            err_str = errors.get(side, "")
             await audit_service.record_llm_usage(
                 log_db,
                 user_id=user.get("user_id"),
@@ -592,7 +679,8 @@ async def stream_prompt_compare(
                 completion_tokens=int(m.get("completion_tokens") or 0),
                 ttft_ms=int(m.get("ttft_ms") or 0),
                 latency_ms=int(m.get("latency_ms") or 0),
-                status="ok",
+                status="error" if err_str else "ok",
+                error_message=err_str,
                 query_preview=message[:280],
                 trace_detail={"side": side, "prompt_name": p.name},
             )

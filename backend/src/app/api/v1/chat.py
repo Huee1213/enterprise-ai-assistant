@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import delete, desc, select
@@ -36,6 +36,7 @@ from app.schemas import (
     TitleRequest,
 )
 from app.services import (
+    attachment_service,
     audit_service,
     config_service,
     memory_service,
@@ -102,6 +103,66 @@ async def _enqueue_memory_task(user_id: str, conv_id: str, user_msg: str, reply:
         asyncio.create_task(run_post_chat_memory(user_id, conv_id, user_msg, reply))
 
 
+@router.post("/attachments/parse")
+async def parse_chat_attachments(
+    files: list[UploadFile] = File(...),
+    relative_paths: list[str] = Form(default=[]),
+    current_user: dict[str, Any] = Depends(get_current_user),
+):
+    """Parse temporary chat files/folders for AI reading without storing them in any Knowledge Base."""
+    user_id = current_user["user_id"]
+    items: list[dict[str, Any]] = []
+    ready_count = 0
+    failed_count = 0
+    for idx, f in enumerate(files):
+        raw_name = f.filename or "document.txt"
+        rel_path = relative_paths[idx] if idx < len(relative_paths) else raw_name
+        try:
+            content = await f.read()
+            parsed = await attachment_service.parse_and_store_attachment(
+                user_id,
+                filename=raw_name,
+                relative_path=rel_path,
+                content=content,
+            )
+            items.append(parsed)
+            ready_count += 1
+        except Exception as exc:
+            detail = getattr(exc, "detail", str(exc))
+            safe_name, clean_rel = attachment_service._sanitize_relative_path(rel_path, raw_name)
+            items.append(
+                {
+                    "id": "",
+                    "filename": safe_name,
+                    "relative_path": clean_rel,
+                    "kind": "document",
+                    "content_type": "",
+                    "file_size": 0,
+                    "char_count": 0,
+                    "preview": "",
+                    "truncated": False,
+                    "status": "error",
+                    "error": str(detail)[:200],
+                }
+            )
+            failed_count += 1
+    return {
+        "total": len(files),
+        "ready": ready_count,
+        "failed": failed_count,
+        "items": items,
+    }
+
+
+@router.delete("/attachments/{attachment_id}")
+async def delete_chat_attachment(
+    attachment_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+):
+    await attachment_service.delete_attachment(current_user["user_id"], attachment_id)
+    return {"status": "deleted"}
+
+
 @router.post("/stream")
 async def chat_stream(
     body: ChatRequest,
@@ -125,6 +186,21 @@ async def chat_stream(
         folder_id=body.folder_id,
         prompt_id=body.prompt_id,
     )
+    current_attachments = (
+        await attachment_service.load_attachments(user_id, body.attachment_ids)
+        if body.attachment_ids
+        else []
+    )
+    effective_message = body.message.strip() or (
+        "请解析并解读我上传的文件夹内容，梳理结构与核心要点。"
+        if len(current_attachments) > 1
+        else "请解析并解读我上传的文件内容，提炼核心要点。"
+    )
+    if current_attachments:
+        await attachment_service.remember_conversation_attachments(
+            user_id, conv.id, [str(a["id"]) for a in current_attachments]
+        )
+
     memory_context = await memory_service.build_memory_context(db, user_id, conv.id)
     recent_history = await memory_service.get_recent_history(db, conv.id, user_id, limit=8)
 
@@ -133,12 +209,29 @@ async def chat_stream(
         conversation_id=conv.id,
         user_id=user_id,
         role="user",
-        content=body.message,
+        content=effective_message,
+        sources=attachment_service.to_message_attachment_meta(current_attachments),
     )
     db.add(user_msg)
     await db.commit()
     await db.refresh(user_msg)
     user_msg_id = user_msg.id
+
+    has_live_llm = bool(str(cfg.get("llm_api_key") or "").strip()) or (
+        str(cfg.get("llm_provider") or "").lower() == "ollama"
+    )
+    if current_attachments:
+        attachments_for_turn = current_attachments
+    elif mode == "rag" or not has_live_llm or not bool(cfg.get("enable_checkpointer", True)):
+        attachments_for_turn = await attachment_service.load_conversation_attachments(
+            user_id, conv.id
+        )
+    else:
+        attachments_for_turn = []
+
+    att_context, att_images, att_sources = attachment_service.build_attachment_prompt_payload(
+        attachments_for_turn
+    )
 
     async def _gen() -> AsyncGenerator[str, None]:
         run_id = str(uuid.uuid4())
@@ -162,56 +255,68 @@ async def chat_stream(
         }
         error_msg = ""
         active_model = str(cfg.get("llm_model") or ("gpt-4.1" if mode == "agent" else "gpt-4.1-mini"))
-        has_live_llm = bool(str(cfg.get("llm_api_key") or "").strip()) or (
-            str(cfg.get("llm_provider") or "").lower() == "ollama"
-        )
         try:
             async with AsyncSessionLocal() as stream_db:
                 if not has_live_llm:
                     import time
 
                     t0 = time.perf_counter()
-                    hits = await retrieval_service.retrieve(
-                        stream_db,
-                        query=body.message,
-                        allowed_kb_ids=allowed_kb_ids,
-                        mode="keyword",
-                        top_k=4,
-                        use_rerank=False,
-                        cfg=cfg,
-                    )
-                    sources_out = [
-                        {
-                            "index": idx + 1,
-                            "source": h["source"],
-                            "kb_name": h["kb_name"],
-                            "chunk_index": h["chunk_index"],
-                            "score": round(max(float(h.get("lex_score") or 0.0), float(h.get("score") or 0.0)), 3),
-                            "content": h["content"],
-                        }
-                        for idx, h in enumerate(hits)
-                    ]
                     active_model = "gpt-4.1" if mode == "agent" else "gpt-4.1-mini"
-                    if sources_out:
-                        top = sources_out[0]
-                        if mode == "rag":
-                            reply_text = (
-                                f"已通过知识库检索命中 {len(sources_out)} 条相关切片 [1]：\n\n"
-                                f"{top['content']}\n\n"
-                                f"来源：**{top['source']}**（切片 #{top['chunk_index']}）。"
-                            )
+                    if attachments_for_turn:
+                        sources_out = list(att_sources)
+                        reply_text = attachment_service.build_offline_attachment_reply(
+                            effective_message, attachments_for_turn
+                        )
+                        first_step_name = "Chat Attachment Parser"
+                        first_step_kind = "parser"
+                        first_step_meta = f"已解析 {len(attachments_for_turn)} 个临时附件"
+                    else:
+                        hits = await retrieval_service.retrieve(
+                            stream_db,
+                            query=effective_message,
+                            allowed_kb_ids=allowed_kb_ids,
+                            mode="keyword",
+                            top_k=4,
+                            use_rerank=False,
+                            cfg=cfg,
+                        )
+                        sources_out = [
+                            {
+                                "index": idx + 1,
+                                "source": h["source"],
+                                "kb_name": h["kb_name"],
+                                "chunk_index": h["chunk_index"],
+                                "score": round(
+                                    max(float(h.get("lex_score") or 0.0), float(h.get("score") or 0.0)),
+                                    3,
+                                ),
+                                "content": h["content"],
+                            }
+                            for idx, h in enumerate(hits)
+                        ]
+                        if sources_out:
+                            top = sources_out[0]
+                            if mode == "rag":
+                                reply_text = (
+                                    f"已通过知识库检索命中 {len(sources_out)} 条相关切片 [1]：\n\n"
+                                    f"{top['content']}\n\n"
+                                    f"来源：**{top['source']}**（切片 #{top['chunk_index']}）。"
+                                )
+                            else:
+                                reply_text = (
+                                    f"已结合企业知识库完成检索与梳理（未配置外部 LLM API Key，当前以检索摘要模式响应）[1]：\n\n"
+                                    f"- **核心依据**：{top['content']}\n"
+                                    f"- **参考文档**：{top['source']}（命中 {len(sources_out)} 条切片）\n"
+                                    f"- 你可点击下方「转入画布协作编辑」，将此段内容追加到右侧协作文档。"
+                                )
                         else:
                             reply_text = (
-                                f"已结合企业知识库完成检索与梳理（未配置外部 LLM API Key，当前以检索摘要模式响应）[1]：\n\n"
-                                f"- **核心依据**：{top['content']}\n"
-                                f"- **参考文档**：{top['source']}（命中 {len(sources_out)} 条切片）\n"
-                                f"- 你可点击下方「转入画布协作编辑」，将此段内容追加到右侧 Tiptap 文档。"
+                                f"已收到你的问题：「{effective_message[:120]}」。当前未配置外部 LLM API Key，"
+                                f"且知识库中未匹配到高相关关键词切片，可前往「知识库存储」上传文档或「系统设置」配置模型密钥。"
                             )
-                    else:
-                        reply_text = (
-                            f"已收到你的问题：「{body.message[:120]}」。当前未配置外部 LLM API Key，"
-                            f"且知识库中未匹配到高相关关键词切片，可前往「知识库存储」上传文档或「系统设置」配置模型密钥。"
-                        )
+                        first_step_name = "pgvector Hybrid Search (keyword fallback)"
+                        first_step_kind = "retrieval"
+                        first_step_meta = f"命中 {len(sources_out)} 条切片"
                     if sources_out:
                         yield _sse("sources", sources_out)
                     ttft_ms = max(25, int((time.perf_counter() - t0) * 1000) + 45)
@@ -219,7 +324,7 @@ async def chat_stream(
                         yield _sse("token", reply_text[i : i + 12])
                         await asyncio.sleep(0.015)
                     latency_ms = max(ttft_ms + 80, int((time.perf_counter() - t0) * 1000) + 120)
-                    p_tok = max(24, len(body.message) * 2)
+                    p_tok = max(24, len(effective_message) * 2)
                     c_tok = max(48, len(reply_text) * 2)
                     summary = {
                         "answer": reply_text,
@@ -227,11 +332,11 @@ async def chat_stream(
                         "sources": sources_out,
                         "steps": [
                             {
-                                "name": "pgvector Hybrid Search (keyword fallback)",
-                                "kind": "retrieval",
+                                "name": first_step_name,
+                                "kind": first_step_kind,
                                 "startMs": 0,
                                 "durationMs": max(15, ttft_ms - 25),
-                                "meta": f"命中 {len(sources_out)} 条切片",
+                                "meta": first_step_meta,
                             },
                             {
                                 "name": f"Response Stream ({active_model})",
@@ -255,21 +360,27 @@ async def chat_stream(
                     source_gen = (
                         agent_graph.stream_rag_turn(
                             stream_db,
-                            query=body.message,
+                            query=effective_message,
                             cfg=cfg,
                             allowed_kb_ids=allowed_kb_ids,
                             memory_context=memory_context,
                             recent_history=recent_history,
+                            attachment_context=att_context,
+                            attachment_images=att_images,
+                            attachment_sources=att_sources,
                         )
                         if mode == "rag"
                         else agent_graph.stream_agent_turn(
                             stream_db,
-                            query=body.message,
+                            query=effective_message,
                             conversation_id=conv.id,
                             cfg=cfg,
                             allowed_kb_ids=allowed_kb_ids,
                             memory_context=memory_context,
                             recent_history=recent_history,
+                            attachment_context=att_context,
+                            attachment_images=att_images,
+                            attachment_sources=att_sources,
                         )
                     )
                     async for ev, data in source_gen:
@@ -325,7 +436,7 @@ async def chat_stream(
                 tool_calls_count=int(usage.get("tool_calls_count") or 0),
                 status="error" if error_msg else ("interrupted" if summary.get("interrupted") else "ok"),
                 error_message=error_msg,
-                query_preview=body.message[:280],
+                query_preview=effective_message[:280],
                 trace_detail={
                     "spans": summary.get("steps") or [],
                     "sources": [
@@ -341,7 +452,7 @@ async def chat_stream(
             {"user_msg_id": user_msg_id, "assistant_msg_id": assistant_msg_id},
         )
         if not summary.get("interrupted") and summary.get("answer"):
-            await _enqueue_memory_task(user_id, conv.id, body.message, summary["answer"])
+            await _enqueue_memory_task(user_id, conv.id, effective_message, summary["answer"])
         yield _sse("done", conv.id)
 
     return StreamingResponse(
@@ -412,6 +523,7 @@ async def resume_chat_stream(
                     conversation_id=conv_id,
                     user_id=user_id,
                     role="assistant",
+                    model=str(cfg.get("llm_model") or ""),
                     content=summary.get("answer") or f"[恢复执行出错] {error_msg}",
                     reasoning=summary.get("reasoning") or "",
                     sources=summary.get("sources") or [],
@@ -438,6 +550,7 @@ async def resume_chat_stream(
                 tool_calls_count=int(usage.get("tool_calls_count") or 0),
                 status="error" if error_msg else "ok",
                 error_message=error_msg,
+                trace_detail={"spans": summary.get("steps") or []},
             )
         yield _sse("saved_msg_ids", {"user_msg_id": None, "assistant_msg_id": assistant_msg_id})
         yield _sse("done", conv_id)
@@ -468,34 +581,127 @@ async def chat_simple(
         mode=mode,
         kb_ids=allowed_kb_ids,
     )
+    current_attachments = (
+        await attachment_service.load_attachments(user_id, body.attachment_ids)
+        if body.attachment_ids
+        else []
+    )
+    effective_message = body.message.strip() or (
+        "请解析并解读我上传的文件夹内容，梳理结构与核心要点。"
+        if len(current_attachments) > 1
+        else "请解析并解读我上传的文件内容，提炼核心要点。"
+    )
+    if current_attachments:
+        await attachment_service.remember_conversation_attachments(
+            user_id, conv.id, [str(a["id"]) for a in current_attachments]
+        )
+    att_context, att_images, att_sources = attachment_service.build_attachment_prompt_payload(
+        current_attachments
+    )
     memory_context = await memory_service.build_memory_context(db, user_id, conv.id)
     recent_history = await memory_service.get_recent_history(db, conv.id, user_id, limit=8)
 
-    db.add(Message(conversation_id=conv.id, user_id=user_id, role="user", content=body.message))
+    db.add(
+        Message(
+            conversation_id=conv.id,
+            user_id=user_id,
+            role="user",
+            content=effective_message,
+            sources=attachment_service.to_message_attachment_meta(current_attachments),
+        )
+    )
     await db.commit()
 
-    res = await agent_graph.run_simple_chat(
-        db,
-        query=body.message,
-        conversation_id=conv.id,
-        cfg=cfg,
-        mode=mode,
-        allowed_kb_ids=allowed_kb_ids,
-        memory_context=memory_context,
-        recent_history=recent_history,
+    active_model = str(cfg.get("llm_model") or "")
+    has_live_llm = bool(str(cfg.get("llm_api_key") or "").strip()) or (
+        str(cfg.get("llm_provider") or "").lower() == "ollama"
     )
+    if not has_live_llm:
+        if current_attachments:
+            reply_text = attachment_service.build_offline_attachment_reply(
+                effective_message, current_attachments
+            )
+            sources_out = list(att_sources)
+        else:
+            hits = await retrieval_service.retrieve(
+                db,
+                query=effective_message,
+                allowed_kb_ids=allowed_kb_ids,
+                mode="keyword",
+                top_k=4,
+                use_rerank=False,
+                cfg=cfg,
+            )
+            sources_out = hits
+            reply_text = (
+                f"已检索命中 {len(hits)} 条相关切片：\n\n{hits[0]['content']}"
+                if hits
+                else f"已收到问题：「{effective_message[:120]}」。当前未配置外部 LLM 密钥。"
+            )
+        p_tok = max(16, len(effective_message))
+        c_tok = max(24, len(reply_text))
+        res = {
+            "conversation_id": conv.id,
+            "answer": reply_text,
+            "sources": sources_out,
+            "steps": [],
+            "usage": {
+                "prompt_tokens": p_tok,
+                "completion_tokens": c_tok,
+                "total_tokens": p_tok + c_tok,
+                "ttft_ms": 0,
+                "latency_ms": 0,
+                "tool_calls_count": 0,
+            },
+        }
+    else:
+        res = await agent_graph.run_simple_chat(
+            db,
+            query=effective_message,
+            conversation_id=conv.id,
+            cfg=cfg,
+            mode=mode,
+            allowed_kb_ids=allowed_kb_ids,
+            memory_context=memory_context,
+            recent_history=recent_history,
+            attachment_context=att_context,
+            attachment_images=att_images,
+            attachment_sources=att_sources,
+        )
+    usage = res.get("usage") or {}
     db.add(
         Message(
             conversation_id=conv.id,
             user_id=user_id,
             role="assistant",
+            model=active_model,
             content=res["answer"],
             sources=res["sources"],
             steps=res["steps"],
-            usage=res["usage"],
+            usage=usage,
         )
     )
     await db.commit()
+    await audit_service.record_llm_usage(
+        db,
+        user_id=user_id,
+        username=current_user.get("username", ""),
+        conversation_id=conv.id,
+        prompt_id=body.prompt_id,
+        api_key_id=current_user.get("api_key_id"),
+        mode=mode,
+        provider=str(cfg.get("llm_provider") or ""),
+        model=active_model,
+        prompt_tokens=int(usage.get("prompt_tokens") or 0),
+        completion_tokens=int(usage.get("completion_tokens") or 0),
+        total_tokens=int(usage.get("total_tokens") or 0),
+        ttft_ms=int(usage.get("ttft_ms") or 0),
+        latency_ms=int(usage.get("latency_ms") or 0),
+        tool_calls_count=int(usage.get("tool_calls_count") or 0),
+        status="ok",
+        query_preview=effective_message[:280],
+        trace_detail={"spans": res.get("steps") or []},
+    )
     return res
 
 
@@ -734,7 +940,8 @@ async def get_conversation_messages(
                 "model": m.model or "",
                 "content": m.content,
                 "reasoning": m.reasoning,
-                "sources": m.sources if isinstance(m.sources, list) else [],
+                "sources": [] if m.role == "user" else (m.sources if isinstance(m.sources, list) else []),
+                "attachments": (m.sources if isinstance(m.sources, list) else []) if m.role == "user" else [],
                 "steps": m.steps if isinstance(m.steps, list) else [],
                 "hitl": m.hitl if isinstance(m.hitl, dict) else None,
                 "usage": m.usage if isinstance(m.usage, dict) else {},

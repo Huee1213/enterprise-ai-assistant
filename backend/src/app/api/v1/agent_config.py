@@ -110,6 +110,8 @@ async def fetch_models(
         except Exception as exc:
             raise BadRequestError(f"拉取 Ollama 模型列表失败: {str(exc)[:100]}") from exc
 
+    if provider == "openrouter" and (not api_base or "api.openai.com" in api_base):
+        api_base = "https://openrouter.ai/api/v1"
     if not api_base:
         api_base = "https://api.openai.com/v1"
     url = f"{api_base}/models"

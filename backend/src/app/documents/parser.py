@@ -1,13 +1,52 @@
-"""Multi-format document parser (PDF via pymupdf4llm, DOCX, XLSX, CSV, HTML, MD, TXT)."""
+"""Multi-format document parser (PDF via pymupdf4llm, DOCX, XLSX, PPTX, CSV/TSV, HTML, MD, JSON/YAML, source text)."""
 
 from __future__ import annotations
 
 import csv
 import html
 import re
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
-SUPPORTED_EXTENSIONS = {".txt", ".md", ".pdf", ".docx", ".csv", ".xlsx", ".html"}
+TEXT_EXTENSIONS = {
+    ".txt",
+    ".md",
+    ".markdown",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".xml",
+    ".log",
+    ".ini",
+    ".conf",
+    ".toml",
+    ".sql",
+    ".py",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".vue",
+    ".css",
+    ".scss",
+    ".java",
+    ".go",
+    ".rs",
+    ".c",
+    ".cpp",
+    ".h",
+    ".sh",
+}
+HTML_EXTENSIONS = {".html", ".htm"}
+CSV_EXTENSIONS = {".csv", ".tsv"}
+OFFICE_EXTENSIONS = {".pdf", ".docx", ".xlsx", ".pptx"}
+SUPPORTED_EXTENSIONS = TEXT_EXTENSIONS | HTML_EXTENSIONS | CSV_EXTENSIONS | OFFICE_EXTENSIONS
+
+_SLIDE_XML_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
+_DRAWINGML_P = "{http://schemas.openxmlformats.org/drawingml/2006/main}p"
+_DRAWINGML_T = "{http://schemas.openxmlformats.org/drawingml/2006/main}t"
+_MAX_SLIDE_XML_BYTES = 20 * 1024 * 1024
 
 
 def parse_file(file_path: str | Path) -> str:
@@ -16,17 +55,19 @@ def parse_file(file_path: str | Path) -> str:
     if ext not in SUPPORTED_EXTENSIONS:
         raise ValueError(f"不支持的文件格式: {ext}")
 
-    if ext in {".txt", ".md"}:
+    if ext in TEXT_EXTENSIONS:
         return path.read_text(encoding="utf-8", errors="replace")
     if ext == ".pdf":
         return _parse_pdf(path)
     if ext == ".docx":
         return _parse_docx(path)
-    if ext == ".csv":
-        return _parse_csv(path)
+    if ext == ".pptx":
+        return _parse_pptx(path)
+    if ext in CSV_EXTENSIONS:
+        return _parse_csv(path, delimiter="\t" if ext == ".tsv" else ",")
     if ext == ".xlsx":
         return _parse_xlsx(path)
-    if ext == ".html":
+    if ext in HTML_EXTENSIONS:
         return _parse_html(path)
     return ""
 
@@ -80,10 +121,38 @@ def _parse_docx(path: Path) -> str:
     return "\n\n".join(parts)
 
 
-def _parse_csv(path: Path) -> str:
+def _parse_pptx(path: Path) -> str:
+    parts: list[str] = []
+    with zipfile.ZipFile(str(path), "r") as zf:
+        slide_entries: list[tuple[int, zipfile.ZipInfo]] = []
+        for info in zf.infolist():
+            match = _SLIDE_XML_RE.match(info.filename)
+            if match:
+                slide_entries.append((int(match.group(1)), info))
+        slide_entries.sort(key=lambda item: item[0])
+
+        for slide_num, info in slide_entries:
+            if info.file_size > _MAX_SLIDE_XML_BYTES:
+                continue
+            xml_bytes = zf.read(info)
+            try:
+                root = ET.fromstring(xml_bytes)
+            except ET.ParseError:
+                continue
+            lines: list[str] = []
+            for para in root.iter(_DRAWINGML_P):
+                text = "".join(node.text or "" for node in para.iter(_DRAWINGML_T)).strip()
+                if text:
+                    lines.append(text)
+            if lines:
+                parts.append(f"## 幻灯片 {slide_num}\n" + "\n".join(lines))
+    return "\n\n".join(parts)
+
+
+def _parse_csv(path: Path, delimiter: str = ",") -> str:
     rows: list[str] = []
     with path.open("r", encoding="utf-8-sig", errors="replace") as f:
-        for row in csv.reader(f):
+        for row in csv.reader(f, delimiter=delimiter):
             if any(cell.strip() for cell in row):
                 rows.append(" | ".join(cell.strip() for cell in row))
     return "\n".join(rows)

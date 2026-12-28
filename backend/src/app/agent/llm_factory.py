@@ -44,6 +44,9 @@ def build_chat_model(cfg: dict[str, Any], *, streaming: bool = True) -> BaseChat
         )
 
     # OpenAI, DeepSeek, OpenRouter, or any OpenAI-compatible gateway
+    if provider == "openrouter" and (not api_base or "api.openai.com" in api_base):
+        api_base = "https://openrouter.ai/api/v1"
+
     kwargs = {
         "model": model,
         "model_provider": "openai",
@@ -56,4 +59,9 @@ def build_chat_model(cfg: dict[str, Any], *, streaming: bool = True) -> BaseChat
         kwargs["api_key"] = api_key
     if api_base:
         kwargs["base_url"] = api_base
+    if provider == "openrouter" or "openrouter.ai" in api_base:
+        kwargs["default_headers"] = {
+            "HTTP-Referer": "https://enterprise-ai-assistant.local",
+            "X-Title": "Enterprise AI Knowledge Assistant",
+        }
     return init_chat_model(**kwargs)

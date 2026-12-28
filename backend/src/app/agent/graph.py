@@ -65,11 +65,42 @@ def _extract_text(msg: Any) -> str:
     return ""
 
 
-def _build_system_prompt(cfg: dict[str, Any], memory_context: str, history_hint: str = "") -> str:
+def _build_human_message(
+    query: str,
+    attachment_context: str = "",
+    attachment_images: list[dict[str, str]] | None = None,
+) -> HumanMessage:
+    text_content = (
+        f"{query}\n\n以下是用户本次上传的对话附件（已自动解析，未存入知识库，请直接阅读并深入解读）：\n\n{attachment_context}"
+        if attachment_context
+        else query
+    )
+    valid_images = [img for img in (attachment_images or []) if img.get("url")]
+    if valid_images:
+        blocks: list[str | dict[str, Any]] = [{"type": "text", "text": text_content}]
+        for img in valid_images:
+            blocks.append({"type": "image_url", "image_url": {"url": img["url"]}})
+        return HumanMessage(content=blocks)
+    return HumanMessage(content=text_content)
+
+
+def _build_system_prompt(
+    cfg: dict[str, Any],
+    memory_context: str,
+    history_hint: str = "",
+    *,
+    has_attachments: bool = False,
+) -> str:
     base = str(cfg.get("system_prompt") or "").strip() or (
         "你是企业 AI 知识助手。优先依据知识库回答并标注引用来源，简洁准确。"
     )
     parts = [base]
+    if has_attachments:
+        parts.append(
+            "用户上传了临时对话附件（文件或文件夹，不写入企业知识库）。"
+            "请优先直接阅读并详细解析、解读这些附件内容，按文件名准确总结要点并回答问题；"
+            "除非用户明确要求，否则无需优先检索企业知识库。"
+        )
     if memory_context:
         parts.append(memory_context)
     if history_hint:
@@ -270,9 +301,12 @@ async def _consume_graph_stream(
     tool_args_by_id: dict[str, Any] = {}
     first_token_seen = False
     ttft_ms = 0
-    prompt_tokens = 0
-    completion_tokens = 0
-    total_tokens = 0
+    stream_prompt_tokens = 0
+    stream_completion_tokens = 0
+    stream_total_tokens = 0
+    update_prompt_tokens = 0
+    update_completion_tokens = 0
+    update_total_tokens = 0
     tool_calls_count = 0
     full_answer = ""
     full_reasoning = ""
@@ -298,11 +332,15 @@ async def _consume_graph_stream(
                     yield ("token", txt)
                 usage_meta = getattr(msg, "usage_metadata", None) or {}
                 if isinstance(usage_meta, dict) and usage_meta:
-                    prompt_tokens = max(prompt_tokens, int(usage_meta.get("input_tokens") or 0))
-                    completion_tokens = max(
-                        completion_tokens, int(usage_meta.get("output_tokens") or 0)
+                    stream_prompt_tokens = max(
+                        stream_prompt_tokens, int(usage_meta.get("input_tokens") or 0)
                     )
-                    total_tokens = max(total_tokens, int(usage_meta.get("total_tokens") or 0))
+                    stream_completion_tokens = max(
+                        stream_completion_tokens, int(usage_meta.get("output_tokens") or 0)
+                    )
+                    stream_total_tokens = max(
+                        stream_total_tokens, int(usage_meta.get("total_tokens") or 0)
+                    )
         elif mode == "updates" and isinstance(chunk, dict):
             if "__interrupt__" in chunk:
                 intr_tuple = chunk["__interrupt__"]
@@ -326,9 +364,9 @@ async def _consume_graph_stream(
                             continue
                         usage_meta = getattr(am, "usage_metadata", None) or {}
                         if isinstance(usage_meta, dict) and usage_meta:
-                            prompt_tokens += int(usage_meta.get("input_tokens") or 0)
-                            completion_tokens += int(usage_meta.get("output_tokens") or 0)
-                            total_tokens += int(usage_meta.get("total_tokens") or 0)
+                            update_prompt_tokens += int(usage_meta.get("input_tokens") or 0)
+                            update_completion_tokens += int(usage_meta.get("output_tokens") or 0)
+                            update_total_tokens += int(usage_meta.get("total_tokens") or 0)
                         for tc in getattr(am, "tool_calls", None) or []:
                             tc_name = tc.get("name") or ""
                             if not tc_name:
@@ -341,6 +379,7 @@ async def _consume_graph_stream(
                             seen_tc_ids.add(tc_id)
                             step_num += 1
                             tool_calls_count += 1
+                            elapsed_ms = max(0, int((time.perf_counter() - run_start) * 1000))
                             meta = tool_meta.get(tc_name, {"source": "builtin", "server_name": ""})
                             step_data = {
                                 "step": step_num,
@@ -350,7 +389,9 @@ async def _consume_graph_stream(
                                 "server_name": meta["server_name"],
                                 "input": json.dumps(args, ensure_ascii=False),
                                 "output": f"调用工具 {tc_name}",
+                                "start_ms": elapsed_ms,
                                 "duration_ms": 0,
+                                "meta": f"{meta['source']} · 规划调用",
                                 "ts": time.time(),
                             }
                             steps_out.append(step_data)
@@ -374,6 +415,7 @@ async def _consume_graph_stream(
                         )
                         args = recorded["args"] if recorded else tool_args_by_id.get(tc_link, {})
                         dur = recorded["duration_ms"] if recorded else 0
+                        end_ms = max(0, int((time.perf_counter() - run_start) * 1000))
                         meta = tool_meta.get(
                             tm.name or "", {"source": "builtin", "server_name": ""}
                         )
@@ -388,7 +430,9 @@ async def _consume_graph_stream(
                             if isinstance(args, (dict, list))
                             else str(args),
                             "output": str(tm.content)[:500],
+                            "start_ms": max(0, end_ms - dur),
                             "duration_ms": dur,
+                            "meta": f"{meta['source']} · {dur}ms",
                             "ts": time.time(),
                         }
                         steps_out.append(step_data)
@@ -397,7 +441,32 @@ async def _consume_graph_stream(
                         yield ("sources", list(captured_sources))
 
     latency_ms = max(0, int((time.perf_counter() - run_start) * 1000))
+    if update_prompt_tokens + update_completion_tokens > 0:
+        prompt_tokens = update_prompt_tokens
+        completion_tokens = update_completion_tokens
+        total_tokens = update_total_tokens or (prompt_tokens + completion_tokens)
+    else:
+        prompt_tokens = stream_prompt_tokens
+        completion_tokens = stream_completion_tokens
+        total_tokens = stream_total_tokens or (prompt_tokens + completion_tokens)
     total = total_tokens or (prompt_tokens + completion_tokens)
+    if full_answer:
+        resp_start = ttft_ms if ttft_ms > 0 else 0
+        steps_out.append(
+            {
+                "step": step_num + 1,
+                "action": "llm_response",
+                "name": "LLM 生成响应",
+                "source": "llm",
+                "server_name": "",
+                "input": "",
+                "output": f"输出 {len(full_answer)} 字符",
+                "start_ms": resp_start,
+                "duration_ms": max(1, latency_ms - resp_start),
+                "meta": f"TTFT {ttft_ms}ms · {total} tok",
+                "ts": time.time(),
+            }
+        )
     yield (
         "_summary",
         {
@@ -426,29 +495,45 @@ async def stream_rag_turn(
     allowed_kb_ids: list[str],
     memory_context: str,
     recent_history: list[dict[str, str]],
+    attachment_context: str = "",
+    attachment_images: list[dict[str, str]] | None = None,
+    attachment_sources: list[dict[str, Any]] | None = None,
 ) -> AsyncGenerator[tuple[str, Any], None]:
     run_start = time.perf_counter()
-    sources = await retrieval_service.retrieve(
+    ret_start = time.perf_counter()
+    kb_sources = await retrieval_service.retrieve(
         db, query=query, allowed_kb_ids=allowed_kb_ids, cfg=cfg
     )
+    ret_ms = max(0, int((time.perf_counter() - ret_start) * 1000))
+    sources = [*(attachment_sources or []), *kb_sources]
     yield ("sources", sources)
 
     context = (
         "\n\n".join(
             f"[知识库: {s['kb_name']} | 文档: {s['source']} | 分数: {s['score']}]\n{s['content']}"
-            for s in sources
+            for s in kb_sources
         )
-        if sources
+        if kb_sources
         else "未在当前选中的知识库中检索到相关内容。"
     )
-    sys_prompt = _build_system_prompt(cfg, memory_context) + f"\n\n参考资料：\n{context}"
+    has_attachments = bool(attachment_context or attachment_images)
+    sys_prompt = (
+        _build_system_prompt(cfg, memory_context, has_attachments=has_attachments)
+        + f"\n\n参考资料：\n{context}"
+    )
     msgs: list[BaseMessage] = [SystemMessage(content=sys_prompt)]
     for h in recent_history:
         if h["role"] == "user":
             msgs.append(HumanMessage(content=h["content"]))
         elif h["role"] == "assistant":
             msgs.append(AIMessage(content=h["content"]))
-    msgs.append(HumanMessage(content=query))
+    msgs.append(
+        _build_human_message(
+            query,
+            attachment_context=attachment_context,
+            attachment_images=attachment_images,
+        )
+    )
 
     llm = build_chat_model(cfg, streaming=True)
     full_answer = ""
@@ -476,18 +561,47 @@ async def stream_rag_turn(
             total_tokens = max(total_tokens, int(um.get("total_tokens") or 0))
 
     latency_ms = max(0, int((time.perf_counter() - run_start) * 1000))
+    total_tok = total_tokens or (prompt_tokens + completion_tokens)
+    rag_steps: list[dict[str, Any]] = [
+        {
+            "step": 1,
+            "action": "retrieval",
+            "name": "pgvector 混合检索",
+            "source": "retrieval",
+            "server_name": "",
+            "input": query[:200],
+            "output": f"命中 {len(kb_sources)} 条切片",
+            "start_ms": 0,
+            "duration_ms": ret_ms,
+            "meta": f"命中 {len(kb_sources)} 条切片",
+            "ts": time.time(),
+        },
+        {
+            "step": 2,
+            "action": "llm_response",
+            "name": "LLM 流式生成",
+            "source": "llm",
+            "server_name": "",
+            "input": "",
+            "output": f"输出 {len(full_answer)} 字符",
+            "start_ms": ret_ms,
+            "duration_ms": max(1, latency_ms - ret_ms),
+            "meta": f"TTFT {ttft_ms}ms · {total_tok} tok",
+            "ts": time.time(),
+        },
+    ]
     yield (
         "_summary",
         {
             "answer": full_answer,
             "reasoning": full_reasoning,
             "sources": sources,
-            "steps": [],
+            "steps": rag_steps,
             "interrupted": False,
             "usage": {
                 "prompt_tokens": prompt_tokens,
                 "completion_tokens": completion_tokens,
-                "total_tokens": total_tokens or (prompt_tokens + completion_tokens),
+                "total_tokens": total_tok,
                 "ttft_ms": ttft_ms,
                 "latency_ms": latency_ms,
                 "tool_calls_count": 0,
@@ -505,12 +619,18 @@ async def stream_agent_turn(
     allowed_kb_ids: list[str],
     memory_context: str,
     recent_history: list[dict[str, str]],
+    attachment_context: str = "",
+    attachment_images: list[dict[str, str]] | None = None,
+    attachment_sources: list[dict[str, Any]] | None = None,
     llm_override: Any | None = None,
     mcp_tools_override: list[LoadedMcpTool] | None = None,
 ) -> AsyncGenerator[tuple[str, Any], None]:
     run_start = time.perf_counter()
-    captured_sources: list[dict[str, Any]] = []
+    captured_sources: list[dict[str, Any]] = list(attachment_sources or [])
     step_sink: list[dict[str, Any]] = []
+
+    if captured_sources:
+        yield ("sources", list(captured_sources))
 
     if mcp_tools_override is not None:
         builtin_tools = build_builtin_tools(
@@ -537,19 +657,53 @@ async def stream_agent_turn(
         step_sink=step_sink,
     )
 
-    sys_prompt = _build_system_prompt(cfg, memory_context)
-    msgs: list[BaseMessage] = [SystemMessage(content=sys_prompt)]
-    for h in recent_history:
-        if h["role"] == "user":
-            msgs.append(HumanMessage(content=h["content"]))
-        elif h["role"] == "assistant":
-            msgs.append(AIMessage(content=h["content"]))
-    msgs.append(HumanMessage(content=query))
+    has_attachments = bool(attachment_context or attachment_images)
+    sys_prompt = _build_system_prompt(cfg, memory_context, has_attachments=has_attachments)
+    human_msg = _build_human_message(
+        query,
+        attachment_context=attachment_context,
+        attachment_images=attachment_images,
+    )
 
     run_config = {
         "configurable": {"thread_id": conversation_id},
         "recursion_limit": max(10, max_rounds * 4 + 4),
     }
+
+    existing_msgs: list[BaseMessage] = []
+    checkpoint_clean = False
+    if use_cp:
+        try:
+            existing_state = await graph.aget_state(run_config)
+            raw_msgs = (getattr(existing_state, "values", None) or {}).get("messages", [])
+            if isinstance(raw_msgs, list) and raw_msgs:
+                last_msg = raw_msgs[-1]
+                has_unanswered_tc = bool(
+                    isinstance(last_msg, AIMessage) and (getattr(last_msg, "tool_calls", None) or [])
+                )
+                if not has_unanswered_tc:
+                    existing_msgs = raw_msgs
+                    checkpoint_clean = True
+        except Exception as exc:
+            logger.debug("checkpointer_state_inspect_skipped", error=str(exc)[:120])
+
+    if checkpoint_clean and existing_msgs:
+        first_msg = existing_msgs[0]
+        if isinstance(first_msg, SystemMessage) and getattr(first_msg, "id", None):
+            msgs: list[BaseMessage] = [
+                SystemMessage(id=first_msg.id, content=sys_prompt),
+                human_msg,
+            ]
+        else:
+            msgs = [human_msg]
+    else:
+        msgs = [SystemMessage(content=sys_prompt)]
+        for h in recent_history:
+            if h["role"] == "user":
+                msgs.append(HumanMessage(content=h["content"]))
+            elif h["role"] == "assistant":
+                msgs.append(AIMessage(content=h["content"]))
+        msgs.append(human_msg)
 
     async for ev, data in _consume_graph_stream(
         graph,
@@ -629,6 +783,9 @@ async def run_simple_chat(
     allowed_kb_ids: list[str],
     memory_context: str,
     recent_history: list[dict[str, str]],
+    attachment_context: str = "",
+    attachment_images: list[dict[str, str]] | None = None,
+    attachment_sources: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     summary: dict[str, Any] = {"answer": "", "sources": [], "steps": [], "usage": {}}
     gen = (
@@ -639,6 +796,9 @@ async def run_simple_chat(
             allowed_kb_ids=allowed_kb_ids,
             memory_context=memory_context,
             recent_history=recent_history,
+            attachment_context=attachment_context,
+            attachment_images=attachment_images,
+            attachment_sources=attachment_sources,
         )
         if mode == "rag"
         else stream_agent_turn(
@@ -649,6 +809,9 @@ async def run_simple_chat(
             allowed_kb_ids=allowed_kb_ids,
             memory_context=memory_context,
             recent_history=recent_history,
+            attachment_context=attachment_context,
+            attachment_images=attachment_images,
+            attachment_sources=attachment_sources,
         )
     )
     async for ev, data in gen:
