@@ -89,14 +89,14 @@
   - 顶部品牌栏 `h-12`：圆角黑底白字 `A` 徽标 + `企业知识助手` + 收起按钮。
   - 主操作按钮：全宽圆角胶囊 `+ 新建对话`（`rounded-full bg-surface-pill`）。
   - 导航分组标签：`text-[11px] font-medium text-muted-foreground`，固定顺序：
-    1. `Create`：智能问答（`/`）、提示词工作台（`/prompts`）、智能体编排（`/agents`）
-    2. `Folders`：对话文件夹树（支持新建文件夹与关键字筛选，默认展开）
-    3. `Manage`（仅 `effectiveIsAdmin` 可见）：知识库存储、MCP 与连接器、用量与配额、日志与追踪、API 密钥、异步任务、成员与权限
-    4. `Optimize`：评测中心（`/evaluations`）
+    1. `创作`：智能问答（`/`）、提示词工作台（`/prompts`）、智能体编排（`/agents`）
+    2. `文件夹`：对话文件夹树（支持新建文件夹与关键字筛选，默认展开）
+    3. `管理`（仅 `effectiveIsAdmin` 可见）：知识库存储、MCP 与连接器、用量与配额、日志与追踪、API 密钥、异步任务、成员与权限
+    4. `优化`：评测中心（`/evaluations`）
   - 底部固定区：月度 Token 配额卡片（标题 + 百分比 + `h-1.5` `<Progress>` + 3 个基础设施健康圆点 `PostgreSQL` / `Valkey` / `Taskiq`）+ `系统设置 v2.5`。
 - **顶部工具栏**：高度 `h-12`、`border-b border-border px-4`。
   - 左侧：工作空间下拉选择器 + `/` + 当前页面标题面包屑。
-  - 右侧：`搜索... ⌘K` 胶囊触发器、`管理员视角 / 成员视角` 切换胶囊、`API Docs` 抽屉触发器、主题切换按钮（`Sun` / `Moon`）、用户头像菜单（`个人资料` / `退出登录`）。
+  - 右侧：`搜索... ⌘K` 胶囊触发器、`管理员视角 / 成员视角` 切换胶囊、`API 文档` 抽屉触发器、主题切换按钮（`Sun` / `Moon`）、用户头像菜单（`个人资料` / `退出登录`）。
 
 ### 4.2 页面容器宽度与分栏阶梯
 
@@ -117,7 +117,7 @@
   - 内部子块、图标底托、代码预览框：`rounded-xl` / `rounded-lg`
 - **按钮层级**：
   - 页面级主操作（创建/上传/保存并发布/发起评测/运行对比）：实心 `Button` + `rounded-full`
-  - 次要操作（Compare/Optimize/新建知识库）：`variant="outline"` + `rounded-full`
+  - 次要操作（双模型对比 / 智能优化 / 新建知识库）：`variant="outline"` + `rounded-full`
   - 表格行内/卡片底部轻操作：`variant="ghost" size="xs"` / `size="icon-xs"`
 - **数据表规范**：外框 `overflow-hidden rounded-2xl border border-border bg-card`；表头 `border-b border-border bg-surface-subtle text-[11.5px] font-medium text-muted-foreground`；行分割 `divide-y divide-border/70`，悬停 `hover:bg-surface-subtle`。
 - **弹窗与抽屉**：
@@ -157,7 +157,7 @@
 
 ## 7. 动效、无障碍与代码约束
 
-- **动效系统**：统一复用 `src/styles/index.css` 的 CSS 关键帧与 Vue Transition（`fade`、`page`、`panel-fade`、`slide-down`、`scale-fade`、`drawer-right`），时长控制在 `120–200ms`，并全局支持 `@media (prefers-reduced-motion: reduce)` 降级。
+- **动效系统**：统一复用 `src/styles/index.css` 的运动令牌（`--ease-out-expo`、`--dur-fast: 150ms`、`--dur-base: 220ms`、`--dur-slow: 300ms`）、CSS 关键帧与 Vue Transition / TransitionGroup（`fade`、`page`、`view-fade` 非阻塞路由并发切换、`panel-fade`、`slide-down`、`scale-fade`、`drawer-right`、`list`、`chip`、`icon-swap`、`msg-in`、`collapse-grid`、`animate-canvas-in`、`animate-canvas-pulse`、`animate-bar-grow`、`animate-collapsible-down/up`）；工作台启用路由空闲/悬停预加载与顶栏延迟进度条，文档画布支持打开/关闭/展开全屏/还原分栏四态平滑过渡（`data-canvas-motion`），并配备主题切换全局过渡（`html.theme-transitioning`）、ECharts 进场/更新动画及控件按压反馈（`active:scale-[0.97]`）；全局支持 `@media (prefers-reduced-motion: reduce)` 降级。
 - **无障碍与键盘体验**：
   - 仅图标按钮必须具备 `aria-label` 与必要 `title`。
   - 全局支持 `⌘K` / `Ctrl+K` 唤起命令面板、`ESC` 关闭浮层。

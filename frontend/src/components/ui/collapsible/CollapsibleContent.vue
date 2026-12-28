@@ -9,6 +9,7 @@ const props = defineProps<CollapsibleContentProps>()
   <CollapsibleContent
     data-slot="collapsible-content"
     v-bind="props"
+    class="overflow-hidden data-[state=open]:animate-collapsible-down data-[state=closed]:animate-collapsible-up"
   >
     <slot />
   </CollapsibleContent>

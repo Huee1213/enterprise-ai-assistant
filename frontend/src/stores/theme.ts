@@ -29,7 +29,18 @@ export const useThemeStore = defineStore('theme', () => {
     applyTheme()
   }
 
+  let transitionTimer: ReturnType<typeof setTimeout> | null = null
+
   function toggle() {
+    if (typeof document !== 'undefined') {
+      const root = document.documentElement
+      root.classList.add('theme-transitioning')
+      if (transitionTimer) clearTimeout(transitionTimer)
+      transitionTimer = setTimeout(() => {
+        root.classList.remove('theme-transitioning')
+        transitionTimer = null
+      }, 260)
+    }
     isDark.value = !isDark.value
   }
 

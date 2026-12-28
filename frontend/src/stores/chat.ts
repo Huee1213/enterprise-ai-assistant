@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import type {
   ApprovalPayload,
+  ChatAttachmentItem,
   Conversation,
   ConversationSummaryItem,
   Message,
@@ -165,6 +166,9 @@ export const useChatStore = defineStore('chat', () => {
         // v2.0 top-level structured fields
         if (typeof m.reasoning === 'string' && m.reasoning) msg.reasoning = m.reasoning
         if (Array.isArray(m.sources) && m.sources.length > 0) msg.sources = m.sources
+        if (Array.isArray(m.attachments) && m.attachments.length > 0) {
+          msg.attachments = m.attachments
+        }
         if (Array.isArray(m.steps) && m.steps.length > 0) msg.steps = m.steps
         if (m.hitl && typeof m.hitl === 'object') msg.hitl = m.hitl
         if (m.usage && typeof m.usage === 'object' && Object.keys(m.usage).length > 0) {
@@ -452,7 +456,11 @@ export const useChatStore = defineStore('chat', () => {
     return { onEvent, onError, onComplete, onAbort }
   }
 
-  function sendMessage(content: string, skipTitle = false): Promise<void> {
+  function sendMessage(
+    content: string,
+    skipTitle = false,
+    attachments?: ChatAttachmentItem[],
+  ): Promise<void> {
     return new Promise((resolve) => {
       if (isStreaming.value) {
         resolve()
@@ -471,7 +479,12 @@ export const useChatStore = defineStore('chat', () => {
 
       const convId = conv.id
       const isFirst = conv.messages.length === 0 && !skipTitle
-      const userMsg = addMessageToConversation(convId, { role: 'user', content, status: 'done' })
+      const userMsg = addMessageToConversation(convId, {
+        role: 'user',
+        content,
+        status: 'done',
+        ...(attachments?.length ? { attachments: [...attachments] } : {}),
+      })
       const assistantMsg = addMessageToConversation(convId, {
         role: 'assistant',
         content: '',
@@ -512,6 +525,7 @@ export const useChatStore = defineStore('chat', () => {
           conversation_id: convId,
           mode: useAgentMode.value ? 'agent' : 'rag',
           kb_ids: [...selectedKbIds.value],
+          ...(attachments?.length ? { attachment_ids: attachments.map((a) => a.id) } : {}),
           ...(conv.folder_id ? { folder_id: conv.folder_id } : {}),
           ...(conv.prompt_id ? { prompt_id: conv.prompt_id } : {}),
         },

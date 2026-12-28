@@ -5,7 +5,7 @@ import { Plus, Trash2 } from '@lucide/vue'
 import { createEmployee, deleteUser, updateUser } from '@/api/users'
 import { useInvalidateUsers, useUsersQuery } from '@/queries/users'
 import { useAuthStore } from '@/stores/auth'
-import { formatRelativeTime } from '@/utils/format'
+import { formatCompactNumber, formatRelativeTime } from '@/utils/format'
 import type { UserInfo } from '@/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -154,7 +154,11 @@ async function confirmDelete() {
             </tr>
           </thead>
           <tbody class="divide-y divide-border/70">
-            <tr v-for="u in filtered" :key="u.id" class="hover:bg-surface-subtle">
+            <tr
+              v-for="u in filtered"
+              :key="u.id"
+              class="transition-colors duration-150 hover:bg-surface-subtle"
+            >
               <td class="px-4 py-3">
                 <p class="font-medium">{{ u.display_name || u.username }}</p>
                 <p class="font-mono text-[11px] text-muted-foreground">{{ u.username }}</p>
@@ -170,7 +174,7 @@ async function confirmDelete() {
               <td class="px-4 py-3">
                 <div class="flex items-center gap-2">
                   <span
-                    class="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                    class="rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors duration-200"
                     :class="
                       u.is_active !== false
                         ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
@@ -187,7 +191,7 @@ async function confirmDelete() {
                 </div>
               </td>
               <td class="px-4 py-3 text-right font-mono text-xs tabular-nums">
-                {{ ((u.tokens_30d ?? 0) / 1_000_000).toFixed(2) }}M
+                {{ formatCompactNumber(u.tokens_30d ?? 0) }}
               </td>
               <td class="px-4 py-3 text-right">
                 <div class="inline-flex items-center gap-2">
@@ -195,7 +199,11 @@ async function confirmDelete() {
                     {{ formatRelativeTime(u.last_login_at || u.created_at) }}
                   </span>
                   <Button
-                    v-if="u.id !== auth.user?.id && !u.is_super_admin"
+                    v-if="
+                      u.id !== auth.user?.id &&
+                      !u.is_super_admin &&
+                      (auth.isSuperAdmin || u.role !== 'admin')
+                    "
                     variant="ghost"
                     size="icon-xs"
                     class="text-muted-foreground hover:text-destructive"
@@ -228,11 +236,16 @@ async function confirmDelete() {
           <Input v-model="newUsername" placeholder="登录账号" class="h-9 font-mono text-xs" />
           <Input
             v-model="newEmpId"
-            placeholder="工号（如 EMP-1024）"
+            placeholder="工号（留空自动生成，如 EMP-001024）"
             class="h-9 font-mono text-xs"
           />
           <Input v-model="newDept" placeholder="所属部门" class="h-9 text-sm" />
-          <Input v-model="newPassword" placeholder="初始密码" class="h-9 font-mono text-xs" />
+          <Input
+            v-model="newPassword"
+            type="password"
+            placeholder="初始密码（含大小写字母、数字及特殊字符）"
+            class="h-9 font-mono text-xs"
+          />
         </div>
         <DialogFooter>
           <Button

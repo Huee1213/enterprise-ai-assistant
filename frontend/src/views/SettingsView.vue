@@ -1,14 +1,32 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { CheckCircle2, Cpu, Shield, XCircle } from '@lucide/vue'
-import { fetchAgentConfig, updateAgentConfig } from '@/api/agentConfig'
+import { CheckCircle2, Cpu, RefreshCw, Shield, XCircle } from '@lucide/vue'
+import { fetchAgentConfig, fetchRemoteModels, updateAgentConfig } from '@/api/agentConfig'
 import { updateWorkspaceSettings } from '@/api/workspaces'
 import { useHealthQuery } from '@/queries/health'
 import { useInvalidateWorkspaces, useWorkspacesQuery } from '@/queries/workspaces'
+import type { ModelItem } from '@/types'
+import ComboboxInput, { type ComboboxOption } from '@/components/common/ComboboxInput.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
+
+const PROVIDER_OPTIONS: ComboboxOption[] = [
+  { value: 'openrouter', description: '多模型聚合路由' },
+  { value: 'openai', description: 'OpenAI 官方 / 兼容接口' },
+  { value: 'deepseek', description: 'DeepSeek 官方接口' },
+  { value: 'anthropic', description: 'Claude 官方接口' },
+  { value: 'ollama', description: '本地开源模型服务' },
+]
+
+const OPENROUTER_RECOMMENDED: string[] = [
+  'google/gemini-2.5-flash-lite',
+  'openai/gpt-4o-mini',
+  'google/gemini-3.1-flash-lite',
+  'deepseek/deepseek-v3.2',
+  'openai/gpt-4.1-mini',
+]
 
 const workspacesQuery = useWorkspacesQuery(true)
 const invalidateWorkspaces = useInvalidateWorkspaces()
@@ -26,6 +44,8 @@ const llmApiBase = ref('')
 const llmApiKey = ref('')
 const embeddingModel = ref('')
 const savingEndpoint = ref(false)
+const fetchingModels = ref(false)
+const remoteModels = ref<ModelItem[]>([])
 
 const activeWorkspace = computed(() => {
   const payload = workspacesQuery.data.value
@@ -33,7 +53,35 @@ const activeWorkspace = computed(() => {
   return payload.items.find((w) => w.id === payload.active_workspace_id) ?? payload.items[0] ?? null
 })
 
-const services = computed(() => (healthQuery.data.value?.services ?? []).slice(0, 4))
+const services = computed(() => healthQuery.data.value?.services ?? [])
+
+const modelOptions = computed<ComboboxOption[]>(() => {
+  const seen = new Set<string>()
+  const out: ComboboxOption[] = []
+  for (const m of OPENROUTER_RECOMMENDED) {
+    if (!seen.has(m)) {
+      seen.add(m)
+      out.push({ value: m, badge: '推荐' })
+    }
+  }
+  for (const item of remoteModels.value) {
+    if (item.id && !seen.has(item.id)) {
+      seen.add(item.id)
+      const desc = item.name && item.name !== item.id ? item.name : item.description
+      out.push({ value: item.id, description: desc, badge: '远端' })
+    }
+  }
+  return out
+})
+
+watch(llmProvider, (val) => {
+  if (
+    val.trim().toLowerCase() === 'openrouter' &&
+    (!llmApiBase.value.trim() || llmApiBase.value.includes('api.openai.com'))
+  ) {
+    llmApiBase.value = 'https://openrouter.ai/api/v1'
+  }
+})
 
 watch(
   activeWorkspace,
@@ -47,7 +95,7 @@ watch(
   { immediate: true },
 )
 
-onMounted(async () => {
+async function loadAgentCfg() {
   try {
     const res = await fetchAgentConfig()
     const cfg = res.config || {}
@@ -59,6 +107,10 @@ onMounted(async () => {
   } catch {
     // non-admin members may not have agent.config permission
   }
+}
+
+onMounted(() => {
+  void loadAgentCfg()
 })
 
 async function savePolicies() {
@@ -81,6 +133,24 @@ async function savePolicies() {
   }
 }
 
+async function handleFetchModels() {
+  if (fetchingModels.value) return
+  fetchingModels.value = true
+  try {
+    const list = await fetchRemoteModels({
+      provider: llmProvider.value,
+      api_key: llmApiKey.value,
+      api_base: llmApiBase.value,
+    })
+    remoteModels.value = list
+    toast.success(`已拉取 ${list.length} 个可用模型`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '拉取模型列表失败')
+  } finally {
+    fetchingModels.value = false
+  }
+}
+
 async function saveEndpoints() {
   if (savingEndpoint.value) return
   savingEndpoint.value = true
@@ -92,7 +162,8 @@ async function saveEndpoints() {
       llm_api_key: llmApiKey.value,
       embedding_model: embeddingModel.value,
     })
-    toast.success('LLM 与 Embedding 端点配置已热同步')
+    await Promise.all([loadAgentCfg(), healthQuery.refetch()])
+    toast.success('大模型与向量端点配置已热同步')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '保存端点配置失败')
   } finally {
@@ -125,17 +196,17 @@ function isServiceHealthy(status: string) {
         </Button>
       </div>
 
-      <div class="space-y-4 rounded-2xl border border-border bg-card p-5">
+      <div
+        class="space-y-4 rounded-2xl border border-border bg-card p-5 transition-all duration-200 hover:border-foreground/20"
+      >
         <h2 class="flex items-center gap-2 text-sm font-semibold">
           <Shield class="size-4" />
           安全与治理策略
         </h2>
         <div class="flex items-center justify-between border-t border-border/60 pt-3">
           <div>
-            <p class="text-xs font-medium">单点登录互斥（409 Session Conflict）</p>
-            <p class="text-[11px] text-muted-foreground">
-              新设备登录时提示冲突并轮换 Refresh Token。
-            </p>
+            <p class="text-xs font-medium">单点登录互斥（会话冲突拦截）</p>
+            <p class="text-[11px] text-muted-foreground">新设备登录时提示冲突并轮换刷新令牌。</p>
           </div>
           <Switch v-model="ssoConflict" />
         </div>
@@ -143,14 +214,14 @@ function isServiceHealthy(status: string) {
           <div>
             <p class="text-xs font-medium">Fernet 密钥加密与返回值脱敏</p>
             <p class="text-[11px] text-muted-foreground">
-              数据库内 API Key 与 MCP Headers 加密存储，接口仅返回掩码。
+              数据库内 API 密钥与 MCP 请求头加密存储，接口仅返回掩码。
             </p>
           </div>
           <Switch v-model="fernetMask" />
         </div>
         <div class="flex items-center justify-between border-t border-border/60 pt-3">
           <div>
-            <p class="text-xs font-medium">强制高危工具 HITL 审批拦截</p>
+            <p class="text-xs font-medium">强制高危工具人工审批拦截</p>
             <p class="text-[11px] text-muted-foreground">
               外发邮件、采购审批等动作必须经人工确认后方可执行。
             </p>
@@ -166,66 +237,100 @@ function isServiceHealthy(status: string) {
         </div>
       </div>
 
-      <div class="space-y-4 rounded-2xl border border-border bg-card p-5">
-        <div class="flex items-center justify-between">
+      <div
+        class="space-y-4 rounded-2xl border border-border bg-card p-5 transition-all duration-200 hover:border-foreground/20"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="flex items-center gap-2 text-sm font-semibold">
             <Cpu class="size-4" />
-            LLM 与 Embedding 端点配置
+            大模型与向量端点配置
           </h2>
-          <Button
-            variant="outline"
-            size="xs"
-            class="rounded-full px-3.5 text-xs"
-            :disabled="savingEndpoint"
-            @click="saveEndpoints"
-          >
-            保存端点
-          </Button>
+          <div class="flex items-center gap-2">
+            <Button
+              variant="ghost"
+              size="xs"
+              class="rounded-full px-3 text-xs"
+              :disabled="fetchingModels"
+              @click="handleFetchModels"
+            >
+              <RefreshCw class="size-3.5" :class="fetchingModels ? 'animate-spin' : ''" />
+              拉取模型列表
+            </Button>
+            <Button
+              variant="outline"
+              size="xs"
+              class="rounded-full px-3.5 text-xs"
+              :disabled="savingEndpoint"
+              @click="saveEndpoints"
+            >
+              保存端点
+            </Button>
+          </div>
         </div>
         <div class="grid gap-3 border-t border-border/60 pt-3 sm:grid-cols-2">
           <div class="space-y-1">
-            <label class="text-[11px] text-muted-foreground">LLM Provider</label>
-            <Input v-model="llmProvider" class="h-8 font-mono text-xs" />
+            <label class="text-[11px] text-muted-foreground">模型服务商</label>
+            <ComboboxInput
+              v-model="llmProvider"
+              :options="PROVIDER_OPTIONS"
+              placeholder="openrouter / openai / anthropic / ollama"
+              input-class="h-8 text-xs"
+            />
           </div>
           <div class="space-y-1">
             <label class="text-[11px] text-muted-foreground">主对话模型</label>
-            <Input v-model="llmModel" class="h-8 font-mono text-xs" />
+            <ComboboxInput
+              v-model="llmModel"
+              :options="modelOptions"
+              placeholder="google/gemini-2.5-flash-lite"
+              input-class="h-8 text-xs"
+            />
           </div>
           <div class="space-y-1">
-            <label class="text-[11px] text-muted-foreground">API Base URL</label>
+            <label class="text-[11px] text-muted-foreground">API 接口地址</label>
             <Input
               v-model="llmApiBase"
-              placeholder="https://api.openai.com/v1"
+              placeholder="https://openrouter.ai/api/v1"
               class="h-8 font-mono text-xs"
             />
           </div>
           <div class="space-y-1">
-            <label class="text-[11px] text-muted-foreground">API Key（留掩码保持不变）</label>
-            <Input v-model="llmApiKey" placeholder="sk-••••" class="h-8 font-mono text-xs" />
+            <label class="text-[11px] text-muted-foreground">API 密钥（留掩码保持不变）</label>
+            <Input
+              v-model="llmApiKey"
+              type="password"
+              placeholder="sk-••••"
+              class="h-8 font-mono text-xs"
+            />
           </div>
           <div class="space-y-1 sm:col-span-2">
-            <label class="text-[11px] text-muted-foreground">Embedding 向量模型</label>
+            <label class="text-[11px] text-muted-foreground">向量化模型</label>
             <Input v-model="embeddingModel" class="h-8 font-mono text-xs" />
           </div>
         </div>
       </div>
 
-      <div class="rounded-2xl border border-border bg-card p-5">
+      <div
+        class="rounded-2xl border border-border bg-card p-5 transition-all duration-200 hover:border-foreground/20"
+      >
         <h2 class="mb-4 text-sm font-semibold">基础设施健康状态</h2>
-        <div class="grid gap-3 sm:grid-cols-2">
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           <div
             v-for="svc in services"
             :key="svc.name"
-            class="flex items-start gap-2.5 rounded-xl border border-border/70 bg-surface-subtle p-3.5"
+            class="flex items-start gap-2.5 rounded-xl border border-border/70 bg-surface-subtle p-3.5 transition-all duration-200 hover:border-foreground/25 hover:shadow-xs"
           >
-            <CheckCircle2
-              v-if="isServiceHealthy(svc.status)"
-              class="mt-0.5 size-4 shrink-0 text-emerald-500"
-            />
-            <XCircle v-else class="mt-0.5 size-4 shrink-0 text-amber-500" />
-            <div>
-              <p class="text-xs font-medium">{{ svc.name }}</p>
-              <p class="mt-0.5 text-[11px] text-muted-foreground">
+            <Transition name="icon-swap" mode="out-in">
+              <CheckCircle2
+                v-if="isServiceHealthy(svc.status)"
+                key="ok"
+                class="mt-0.5 size-4 shrink-0 text-emerald-500"
+              />
+              <XCircle v-else key="warn" class="mt-0.5 size-4 shrink-0 text-amber-500" />
+            </Transition>
+            <div class="min-w-0">
+              <p class="truncate text-xs font-medium">{{ svc.name }}</p>
+              <p class="mt-0.5 truncate text-[11px] text-muted-foreground">
                 {{ svc.info || svc.status }}
               </p>
             </div>

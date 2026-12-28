@@ -59,7 +59,7 @@ onUnmounted(() => {
 
 <template>
   <TooltipProvider :delay-duration="200">
-    <Toaster position="top-right" rich-colors :theme="theme.isDark ? 'dark' : 'light'" />
+    <Toaster position="top-center" rich-colors :theme="theme.isDark ? 'dark' : 'light'" />
 
     <!-- Stale session alert dialog (cannot be dismissed by clicking outside) -->
     <AlertDialog :open="showStaleDialog">

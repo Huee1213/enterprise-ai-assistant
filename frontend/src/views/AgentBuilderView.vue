@@ -4,7 +4,9 @@ import { toast } from 'vue-sonner'
 import { Bot, Plus, Save, ShieldCheck, Trash2 } from '@lucide/vue'
 import { createAgentProfile, deleteAgentProfile, updateAgentProfile } from '@/api/agents'
 import { useAgentProfilesQuery, useInvalidateAgentProfiles } from '@/queries/agents'
+import { useHealthQuery } from '@/queries/health'
 import { useMcpServersQuery } from '@/queries/mcp'
+import { useAuthStore } from '@/stores/auth'
 import type { AgentProfile } from '@/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -14,9 +16,11 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 
+const auth = useAuthStore()
+const healthQuery = useHealthQuery({ poll: false })
 const agentsQuery = useAgentProfilesQuery(true)
 const invalidateAgents = useInvalidateAgentProfiles()
-const mcpQuery = useMcpServersQuery(true)
+const mcpQuery = useMcpServersQuery(computed(() => auth.hasPermission('mcp.manage')))
 
 const selectedId = ref('')
 const draft = ref<AgentProfile | null>(null)
@@ -26,6 +30,13 @@ const deleteTarget = ref<AgentProfile | null>(null)
 const deleting = ref(false)
 
 const agents = computed(() => agentsQuery.data.value ?? [])
+const liveDefaultModel = computed(() => {
+  const services = healthQuery.data.value?.services ?? []
+  const llmSvc = services.find((s) => s.name === 'llm' || s.name.toLowerCase().includes('llm'))
+  const info = llmSvc?.info?.trim()
+  if (info && !info.includes('未配置')) return info
+  return agents.value[0]?.model || 'google/gemini-2.5-flash-lite'
+})
 
 watch(
   agents,
@@ -132,7 +143,7 @@ async function addAgent() {
     const created = await createAgentProfile({
       name: '新业务智能体',
       description: '基于企业知识库的自定义编排 Agent。',
-      model: 'gpt-4.1-mini',
+      model: liveDefaultModel.value,
       temperature: 0.3,
       system_prompt: '你是企业 AI 专员，请依据知识库作答并标注来源。',
       top_k: 8,
@@ -229,11 +240,11 @@ async function confirmDelete() {
             新建
           </Button>
         </div>
-        <div class="space-y-2">
+        <TransitionGroup name="list" tag="div" class="space-y-2">
           <button
             v-for="ag in agents"
             :key="ag.id"
-            class="flex w-full items-start gap-3 rounded-2xl border p-4 text-left transition-colors"
+            class="flex w-full cursor-pointer items-start gap-3 rounded-2xl border p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xs active:scale-[0.99]"
             :class="
               selectedId === ag.id
                 ? 'border-foreground/40 bg-surface-subtle'
@@ -262,159 +273,173 @@ async function confirmDelete() {
               </p>
             </div>
           </button>
-        </div>
+        </TransitionGroup>
       </div>
 
       <!-- Editor -->
-      <div v-if="draft" class="rounded-2xl border border-border bg-card p-6 lg:col-span-8">
-        <div
-          class="mb-5 flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4"
-        >
-          <div class="min-w-0">
-            <h2 class="text-base font-semibold">{{ draft.name }}</h2>
-            <p class="mt-0.5 text-xs text-muted-foreground">{{ draft.description }}</p>
-          </div>
-          <div class="flex items-center gap-2">
-            <Button
-              v-if="!draft.is_default"
-              variant="ghost"
-              size="icon-sm"
-              class="text-muted-foreground hover:text-destructive"
-              aria-label="删除智能体"
-              @click="askDelete"
-            >
-              <Trash2 class="size-4" />
-            </Button>
-            <Button
-              size="sm"
-              class="rounded-full px-4 text-xs"
-              :disabled="saving"
-              @click="saveAgent"
-            >
-              <Save class="size-3.5" />
-              保存并发布
-            </Button>
-          </div>
-        </div>
-
-        <Tabs default-value="prompt">
-          <TabsList class="grid w-full grid-cols-3">
-            <TabsTrigger value="prompt" class="text-xs">模型与提示词</TabsTrigger>
-            <TabsTrigger value="retrieval" class="text-xs">检索与 Rerank</TabsTrigger>
-            <TabsTrigger value="tools" class="text-xs">工具与审批 (HITL)</TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="prompt" class="mt-5 space-y-4">
-            <div class="grid gap-4 sm:grid-cols-2">
-              <div class="space-y-1.5">
-                <label class="text-xs font-medium">智能体名称</label>
-                <Input v-model="draft.name" class="h-9 text-sm" />
-              </div>
-              <div class="space-y-1.5">
-                <label class="text-xs font-medium">主模型</label>
-                <Input v-model="draft.model" class="h-9 font-mono text-xs" />
-              </div>
-            </div>
-            <div class="space-y-1.5">
-              <label class="text-xs font-medium">简介说明</label>
-              <Input v-model="draft.description" class="h-9 text-xs" />
-            </div>
-            <div class="space-y-2">
-              <div class="flex justify-between text-xs">
-                <span class="font-medium">Temperature</span>
-                <span class="font-mono text-muted-foreground">
-                  {{ draft.temperature.toFixed(2) }}
-                </span>
-              </div>
-              <Slider
-                :model-value="[draft.temperature]"
-                :min="0"
-                :max="1.5"
-                :step="0.05"
-                @update:model-value="updateTemperature"
-              />
-            </div>
-            <div class="space-y-1.5">
-              <label class="text-xs font-medium">System Prompt</label>
-              <Textarea v-model="draft.system_prompt" rows="5" class="text-xs leading-relaxed" />
-            </div>
-          </TabsContent>
-
-          <TabsContent value="retrieval" class="mt-5 space-y-5">
-            <div class="space-y-2">
-              <div class="flex justify-between text-xs">
-                <span class="font-medium">召回切片数 (Top-K)</span>
-                <span class="font-mono">{{ draft.top_k }}</span>
-              </div>
-              <Slider
-                :model-value="[draft.top_k]"
-                :min="2"
-                :max="20"
-                :step="1"
-                @update:model-value="updateTopK"
-              />
-            </div>
-            <div class="space-y-2">
-              <div class="flex justify-between text-xs">
-                <span class="font-medium">向量权重 α（剩余为 BM25 全文权重）</span>
-                <span class="font-mono">
-                  {{ (draft.vector_weight ?? 0.65).toFixed(2) }} /
-                  {{ (1 - (draft.vector_weight ?? 0.65)).toFixed(2) }}
-                </span>
-              </div>
-              <Slider
-                :model-value="[draft.vector_weight ?? 0.65]"
-                :min="0.1"
-                :max="0.9"
-                :step="0.05"
-                @update:model-value="updateVectorWeight"
-              />
-            </div>
+      <div class="lg:col-span-8">
+        <Transition name="panel-fade" mode="out-in">
+          <div
+            v-if="draft"
+            :key="selectedId"
+            class="rounded-2xl border border-border bg-card p-6 transition-colors duration-200"
+          >
             <div
-              class="flex items-center justify-between rounded-xl border border-border bg-surface-subtle p-4"
-            >
-              <div>
-                <p class="text-xs font-medium">
-                  启用重排模型 ({{ draft.rerank_model || 'bge-reranker-v2-m3' }})
-                </p>
-                <p class="mt-0.5 text-[11px] text-muted-foreground">
-                  对 RRF 粗排结果执行语义精排，提升引用准确率。
-                </p>
-              </div>
-              <Switch v-model="draft.use_rerank" />
-            </div>
-          </TabsContent>
-
-          <TabsContent value="tools" class="mt-5 space-y-2.5">
-            <div
-              v-for="tool in availableTools"
-              :key="tool.id"
-              class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border px-4 py-3"
+              class="mb-5 flex flex-wrap items-start justify-between gap-3 border-b border-border pb-4"
             >
               <div class="min-w-0">
-                <p class="truncate text-xs font-medium">{{ tool.label }}</p>
-                <p class="truncate font-mono text-[10.5px] text-muted-foreground">{{ tool.id }}</p>
+                <h2 class="text-base font-semibold">{{ draft.name }}</h2>
+                <p class="mt-0.5 text-xs text-muted-foreground">{{ draft.description }}</p>
               </div>
-              <div class="flex shrink-0 items-center gap-4">
-                <label class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                  <ShieldCheck class="size-3.5" />
-                  HITL 审批
-                  <Switch
-                    :model-value="(draft.hitl_tools ?? []).includes(tool.id)"
-                    @update:model-value="toggleHitl(tool.id)"
-                  />
-                </label>
-                <label class="flex items-center gap-1.5 text-[11px]">
-                  启用
-                  <Switch
-                    :model-value="(draft.tools ?? []).includes(tool.id)"
-                    @update:model-value="toggleTool(tool.id)"
-                  />
-                </label>
+              <div class="flex items-center gap-2">
+                <Button
+                  v-if="!draft.is_default"
+                  variant="ghost"
+                  size="icon-sm"
+                  class="text-muted-foreground hover:text-destructive"
+                  aria-label="删除智能体"
+                  @click="askDelete"
+                >
+                  <Trash2 class="size-4" />
+                </Button>
+                <Button
+                  size="sm"
+                  class="rounded-full px-4 text-xs"
+                  :disabled="saving"
+                  @click="saveAgent"
+                >
+                  <Save class="size-3.5" />
+                  保存并发布
+                </Button>
               </div>
             </div>
-          </TabsContent>
-        </Tabs>
+
+            <Tabs default-value="prompt">
+              <TabsList class="grid w-full grid-cols-3">
+                <TabsTrigger value="prompt" class="text-xs">模型与提示词</TabsTrigger>
+                <TabsTrigger value="retrieval" class="text-xs">检索与重排</TabsTrigger>
+                <TabsTrigger value="tools" class="text-xs">工具与人工审批</TabsTrigger>
+              </TabsList>
+
+              <TabsContent value="prompt" class="mt-5 space-y-4">
+                <div class="grid gap-4 sm:grid-cols-2">
+                  <div class="space-y-1.5">
+                    <label class="text-xs font-medium">智能体名称</label>
+                    <Input v-model="draft.name" class="h-9 text-sm" />
+                  </div>
+                  <div class="space-y-1.5">
+                    <label class="text-xs font-medium">主模型</label>
+                    <Input v-model="draft.model" class="h-9 font-mono text-xs" />
+                  </div>
+                </div>
+                <div class="space-y-1.5">
+                  <label class="text-xs font-medium">简介说明</label>
+                  <Input v-model="draft.description" class="h-9 text-xs" />
+                </div>
+                <div class="space-y-2">
+                  <div class="flex justify-between text-xs">
+                    <span class="font-medium">采样温度</span>
+                    <span class="font-mono text-muted-foreground">
+                      {{ draft.temperature.toFixed(2) }}
+                    </span>
+                  </div>
+                  <Slider
+                    :model-value="[draft.temperature]"
+                    :min="0"
+                    :max="1.5"
+                    :step="0.05"
+                    @update:model-value="updateTemperature"
+                  />
+                </div>
+                <div class="space-y-1.5">
+                  <label class="text-xs font-medium">系统提示词</label>
+                  <Textarea
+                    v-model="draft.system_prompt"
+                    rows="5"
+                    class="text-xs leading-relaxed"
+                  />
+                </div>
+              </TabsContent>
+
+              <TabsContent value="retrieval" class="mt-5 space-y-5">
+                <div class="space-y-2">
+                  <div class="flex justify-between text-xs">
+                    <span class="font-medium">召回切片数 (Top-K)</span>
+                    <span class="font-mono">{{ draft.top_k }}</span>
+                  </div>
+                  <Slider
+                    :model-value="[draft.top_k]"
+                    :min="2"
+                    :max="20"
+                    :step="1"
+                    @update:model-value="updateTopK"
+                  />
+                </div>
+                <div class="space-y-2">
+                  <div class="flex justify-between text-xs">
+                    <span class="font-medium">向量权重 α（剩余为 BM25 全文权重）</span>
+                    <span class="font-mono">
+                      {{ (draft.vector_weight ?? 0.65).toFixed(2) }} /
+                      {{ (1 - (draft.vector_weight ?? 0.65)).toFixed(2) }}
+                    </span>
+                  </div>
+                  <Slider
+                    :model-value="[draft.vector_weight ?? 0.65]"
+                    :min="0.1"
+                    :max="0.9"
+                    :step="0.05"
+                    @update:model-value="updateVectorWeight"
+                  />
+                </div>
+                <div
+                  class="flex items-center justify-between rounded-xl border border-border bg-surface-subtle p-4 transition-colors duration-150 hover:border-foreground/20"
+                >
+                  <div>
+                    <p class="text-xs font-medium">
+                      启用重排模型 ({{ draft.rerank_model || 'bge-reranker-v2-m3' }})
+                    </p>
+                    <p class="mt-0.5 text-[11px] text-muted-foreground">
+                      对 RRF 粗排结果执行语义精排，提升引用准确率。
+                    </p>
+                  </div>
+                  <Switch v-model="draft.use_rerank" />
+                </div>
+              </TabsContent>
+
+              <TabsContent value="tools" class="mt-5 space-y-2.5">
+                <div
+                  v-for="tool in availableTools"
+                  :key="tool.id"
+                  class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border px-4 py-3 transition-colors duration-150 hover:bg-surface-subtle"
+                >
+                  <div class="min-w-0">
+                    <p class="truncate text-xs font-medium">{{ tool.label }}</p>
+                    <p class="truncate font-mono text-[10.5px] text-muted-foreground">
+                      {{ tool.id }}
+                    </p>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-4">
+                    <label class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <ShieldCheck class="size-3.5" />
+                      人工审批
+                      <Switch
+                        :model-value="(draft.hitl_tools ?? []).includes(tool.id)"
+                        @update:model-value="toggleHitl(tool.id)"
+                      />
+                    </label>
+                    <label class="flex items-center gap-1.5 text-[11px]">
+                      启用
+                      <Switch
+                        :model-value="(draft.tools ?? []).includes(tool.id)"
+                        @update:model-value="toggleTool(tool.id)"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </TabsContent>
+            </Tabs>
+          </div>
+        </Transition>
       </div>
     </div>
 

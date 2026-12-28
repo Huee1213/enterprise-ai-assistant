@@ -11,7 +11,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -130,7 +129,7 @@ function togglePassword() {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel @click="cancelReLogin">取消</AlertDialogCancel>
-          <AlertDialogAction @click="confirmReLogin">重新登录</AlertDialogAction>
+          <Button @click="confirmReLogin">重新登录</Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
@@ -146,7 +145,9 @@ function togglePassword() {
         <p class="text-[13px] text-muted-foreground">安全登录以访问企业知识库智能工作台</p>
       </div>
 
-      <Card class="gap-0 overflow-hidden rounded-2xl border-border bg-card py-0 shadow-xs">
+      <Card
+        class="animate-fade-in-up gap-0 overflow-hidden rounded-2xl border-border bg-card py-0 shadow-xs"
+      >
         <CardHeader class="px-6 pt-6 pb-4">
           <CardTitle class="text-base font-semibold">账号登录</CardTitle>
           <CardDescription class="text-xs">
@@ -183,19 +184,23 @@ function togglePassword() {
                 />
                 <button
                   type="button"
-                  class="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-muted-foreground transition-colors hover:text-foreground"
+                  class="absolute top-1/2 right-2.5 -translate-y-1/2 cursor-pointer text-muted-foreground transition-colors duration-150 hover:text-foreground"
                   :aria-label="showPassword ? '隐藏密码' : '显示密码'"
                   @click="togglePassword"
                 >
-                  <EyeOff v-if="showPassword" class="size-4" />
-                  <Eye v-else class="size-4" />
+                  <Transition name="icon-swap" mode="out-in">
+                    <EyeOff v-if="showPassword" key="hide" class="size-4" />
+                    <Eye v-else key="show" class="size-4" />
+                  </Transition>
                 </button>
               </div>
             </div>
 
-            <p v-if="error" :key="error" class="text-xs text-destructive">
-              {{ error }}
-            </p>
+            <Transition name="slide-down">
+              <p v-if="error" :key="error" class="text-xs text-destructive">
+                {{ error }}
+              </p>
+            </Transition>
 
             <Button type="submit" :disabled="loading" class="h-10 w-full rounded-full shadow-xs">
               <Loader2 v-if="loading" class="size-4 animate-spin" />

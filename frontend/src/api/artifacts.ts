@@ -79,10 +79,12 @@ export async function exportArtifact(
 export async function saveArtifactToKb(
   artifactId: string,
   kbId: string,
-): Promise<{ doc_id: string; filename: string; status: string }> {
-  const { data } = await apiClient.post<{ doc_id: string; filename: string; status: string }>(
-    `/artifacts/${artifactId}/save-to-kb`,
-    { kb_id: kbId },
-  )
+): Promise<{ document_id: string; kb_id: string; filename: string; status: string }> {
+  const { data } = await apiClient.post<{
+    document_id: string
+    kb_id: string
+    filename: string
+    status: string
+  }>(`/artifacts/${artifactId}/save-to-kb`, { kb_id: kbId })
   return data
 }

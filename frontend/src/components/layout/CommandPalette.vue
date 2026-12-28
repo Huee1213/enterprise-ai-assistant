@@ -19,6 +19,7 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { usePromptsQuery } from '@/queries/prompts'
+import { prefetchRoute } from '@/router'
 import { formatRelativeTime } from '@/utils/format'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 
@@ -39,78 +40,78 @@ interface NavTarget {
 }
 
 const navTargets = computed<NavTarget[]>(() => [
-  { label: '智能问答工作台', hint: 'Create', path: '/', icon: MessageSquare, visible: true },
+  { label: '智能问答工作台', hint: '创作', path: '/', icon: MessageSquare, visible: true },
   {
-    label: '提示词工作台 (Prompt Hub)',
-    hint: 'Create',
+    label: '提示词工作台',
+    hint: '创作',
     path: '/prompts',
     icon: FileCode2,
     visible: true,
   },
   {
-    label: '智能体编排 (Agent Builder)',
-    hint: 'Create',
+    label: '智能体编排',
+    hint: '创作',
     path: '/agents',
     icon: Bot,
-    visible: auth.effectiveIsAdmin || auth.hasPermission('agent.config'),
+    visible: auth.effectiveIsAdmin && auth.hasPermission('agent.config'),
   },
   {
     label: '知识库存储与召回测试',
-    hint: 'Manage',
+    hint: '管理',
     path: '/storage',
     icon: Database,
     visible: auth.effectiveIsAdmin && auth.hasGroupPermission('knowledge'),
   },
   {
     label: 'MCP 与连接器',
-    hint: 'Manage',
+    hint: '管理',
     path: '/mcp',
     icon: Plug,
     visible: auth.effectiveIsAdmin && auth.hasPermission('mcp.manage'),
   },
   {
     label: '用量与配额分析',
-    hint: 'Manage',
+    hint: '管理',
     path: '/usage',
     icon: BarChart3,
     visible: auth.effectiveIsAdmin && auth.hasPermission('audit.view'),
   },
   {
     label: '日志与运行追踪',
-    hint: 'Manage',
+    hint: '管理',
     path: '/logs',
     icon: ScrollText,
     visible: auth.effectiveIsAdmin && auth.hasPermission('audit.view'),
   },
   {
     label: 'API 密钥管理',
-    hint: 'Manage',
+    hint: '管理',
     path: '/api-keys',
     icon: KeyRound,
     visible: auth.effectiveIsAdmin && auth.hasPermission('apikeys.manage'),
   },
   {
-    label: '异步任务队列 (Batches)',
-    hint: 'Manage',
+    label: '异步任务队列',
+    hint: '管理',
     path: '/batches',
     icon: Layers,
     visible: auth.effectiveIsAdmin && auth.hasPermission('batches.view'),
   },
   {
     label: '成员与 RBAC 权限',
-    hint: 'Manage',
+    hint: '管理',
     path: '/users',
     icon: Users,
     visible: auth.effectiveIsAdmin && auth.hasGroupPermission('users'),
   },
   {
-    label: '评测中心 (Evaluation)',
-    hint: 'Optimize',
+    label: '评测中心',
+    hint: '优化',
     path: '/evaluations',
     icon: FlaskConical,
-    visible: auth.hasPermission('evals.manage'),
+    visible: auth.effectiveIsAdmin && auth.hasPermission('evals.manage'),
   },
-  { label: '系统设置', hint: 'Settings', path: '/settings', icon: Settings, visible: true },
+  { label: '系统设置', hint: '设置', path: '/settings', icon: Settings, visible: true },
 ])
 
 const filteredNav = computed(() => {
@@ -185,51 +186,61 @@ onUnmounted(() => {
       <div class="max-h-[380px] overflow-y-auto p-2">
         <div v-if="filteredNav.length" class="mb-2">
           <p class="px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground">模块导航</p>
-          <button
-            v-for="item in filteredNav"
-            :key="item.path"
-            type="button"
-            class="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-accent"
-            @click="goTo(item.path)"
-          >
-            <component :is="item.icon" class="size-4 text-muted-foreground" />
-            <span class="flex-1 truncate">{{ item.label }}</span>
-            <span class="text-[11px] text-muted-foreground">{{ item.hint }}</span>
-          </button>
+          <TransitionGroup name="list" tag="div">
+            <button
+              v-for="item in filteredNav"
+              :key="item.path"
+              type="button"
+              class="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-all duration-150 hover:bg-accent active:scale-[0.99]"
+              @mouseenter="prefetchRoute(item.path)"
+              @focus="prefetchRoute(item.path)"
+              @click="goTo(item.path)"
+            >
+              <component :is="item.icon" class="size-4 text-muted-foreground" />
+              <span class="flex-1 truncate">{{ item.label }}</span>
+              <span class="text-[11px] text-muted-foreground">{{ item.hint }}</span>
+            </button>
+          </TransitionGroup>
         </div>
 
         <div v-if="filteredConversations.length" class="mb-2">
           <p class="px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground">最近对话</p>
-          <button
-            v-for="conv in filteredConversations"
-            :key="conv.id"
-            type="button"
-            class="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-accent"
-            @click="openConversation(conv.id)"
-          >
-            <MessageSquare class="size-4 text-muted-foreground" />
-            <span class="flex-1 truncate">{{ conv.title }}</span>
-            <span class="text-[11px] text-muted-foreground">
-              {{ formatRelativeTime(conv.updatedAt.toISOString()) }}
-            </span>
-          </button>
+          <TransitionGroup name="list" tag="div">
+            <button
+              v-for="conv in filteredConversations"
+              :key="conv.id"
+              type="button"
+              class="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-all duration-150 hover:bg-accent active:scale-[0.99]"
+              @click="openConversation(conv.id)"
+            >
+              <MessageSquare class="size-4 text-muted-foreground" />
+              <span class="flex-1 truncate">{{ conv.title }}</span>
+              <span class="text-[11px] text-muted-foreground">
+                {{ formatRelativeTime(conv.updatedAt.toISOString()) }}
+              </span>
+            </button>
+          </TransitionGroup>
         </div>
 
         <div v-if="filteredPrompts.length">
           <p class="px-2.5 py-1.5 text-[11px] font-medium text-muted-foreground">提示词模板</p>
-          <button
-            v-for="pmt in filteredPrompts"
-            :key="pmt.id"
-            type="button"
-            class="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-colors hover:bg-accent"
-            @click="goTo(`/prompts/${pmt.id}`)"
-          >
-            <FileCode2 class="size-4 text-muted-foreground" />
-            <span class="flex-1 truncate">{{ pmt.name }}</span>
-            <span class="font-mono text-[11px] text-muted-foreground">
-              {{ pmt.model_config.model }}
-            </span>
-          </button>
+          <TransitionGroup name="list" tag="div">
+            <button
+              v-for="pmt in filteredPrompts"
+              :key="pmt.id"
+              type="button"
+              class="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-foreground transition-all duration-150 hover:bg-accent active:scale-[0.99]"
+              @mouseenter="prefetchRoute('/prompts/:id')"
+              @focus="prefetchRoute('/prompts/:id')"
+              @click="goTo(`/prompts/${pmt.id}`)"
+            >
+              <FileCode2 class="size-4 text-muted-foreground" />
+              <span class="flex-1 truncate">{{ pmt.name }}</span>
+              <span class="font-mono text-[11px] text-muted-foreground">
+                {{ pmt.model_config.model }}
+              </span>
+            </button>
+          </TransitionGroup>
         </div>
 
         <p

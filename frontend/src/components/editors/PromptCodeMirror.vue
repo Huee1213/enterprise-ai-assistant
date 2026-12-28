@@ -24,7 +24,7 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   variables: () => [],
-  placeholder: '输入 System Message，使用 {{variable}} 声明动态变量...',
+  placeholder: '输入系统提示词，使用 {{variable}} 声明动态变量...',
   readonly: false,
 })
 

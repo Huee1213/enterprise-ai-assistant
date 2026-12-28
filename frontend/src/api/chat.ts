@@ -1,6 +1,7 @@
 import apiClient from './client'
 import { consumeSSEStream } from './sse'
 import type {
+  ChatAttachmentItem,
   ChatRequest,
   ChatResponse,
   ChatSuggestion,
@@ -15,6 +16,7 @@ function normalizeChatRequest(request: ChatRequest) {
     conversation_id: request.conversation_id,
     mode: request.mode ?? (request.use_agent === false ? 'rag' : 'agent'),
     kb_ids: request.kb_ids ?? [],
+    ...(request.attachment_ids?.length ? { attachment_ids: request.attachment_ids } : {}),
     ...(request.folder_id !== undefined ? { folder_id: request.folder_id } : {}),
     ...(request.prompt_id !== undefined ? { prompt_id: request.prompt_id } : {}),
   }
@@ -197,4 +199,40 @@ export async function resolveMessageHitl(
     { decision },
   )
   return data
+}
+
+export interface ParseChatAttachmentsResponse {
+  total: number
+  ready: number
+  failed: number
+  items: ChatAttachmentItem[]
+}
+
+export async function parseChatAttachments(
+  files: File[],
+  onUploadProgress?: (percent: number) => void,
+): Promise<ParseChatAttachmentsResponse> {
+  const formData = new FormData()
+  for (const f of files) {
+    formData.append('files', f, f.name)
+    formData.append('relative_paths', (f.webkitRelativePath || f.name).replace(/\\/g, '/'))
+  }
+  const { data } = await apiClient.post<ParseChatAttachmentsResponse>(
+    '/chat/attachments/parse',
+    formData,
+    {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 300000,
+      onUploadProgress: (ev) => {
+        if (onUploadProgress && ev.total) {
+          onUploadProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)))
+        }
+      },
+    },
+  )
+  return data
+}
+
+export async function deleteChatAttachment(attachmentId: string): Promise<void> {
+  await apiClient.delete(`/chat/attachments/${attachmentId}`)
 }

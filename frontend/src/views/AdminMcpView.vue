@@ -54,9 +54,9 @@ async function toggleToolHitl(srv: McpServer, toolName: string, val: boolean) {
   try {
     await updateMcpServer(srv.id, { hitl_tools: Array.from(current) })
     await invalidateMcp()
-    toast.success(`${toolName} HITL 审批已${val ? '开启' : '关闭'}`)
+    toast.success(`${toolName} 人工审批已${val ? '开启' : '关闭'}`)
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '更新 HITL 配置失败')
+    toast.error(err instanceof Error ? err.message : '更新人工审批配置失败')
   }
 }
 
@@ -133,7 +133,7 @@ async function confirmDelete() {
         <div>
           <h1 class="text-xl font-semibold tracking-tight">MCP 与连接器</h1>
           <p class="mt-0.5 text-[13px] text-muted-foreground">
-            接入外部 Model Context Protocol 工具服务，配置传输协议与高危操作 HITL 审批开关
+            接入外部 MCP 工具服务，配置传输协议与高危操作人工审批开关
           </p>
         </div>
         <Button size="sm" class="rounded-full px-4 text-xs" @click="createOpen = true">
@@ -142,11 +142,11 @@ async function confirmDelete() {
         </Button>
       </div>
 
-      <div class="grid gap-4 md:grid-cols-2">
+      <TransitionGroup name="list" tag="div" class="grid gap-4 md:grid-cols-2">
         <div
           v-for="srv in servers"
           :key="srv.id"
-          class="flex flex-col rounded-2xl border border-border bg-card p-5"
+          class="flex flex-col rounded-2xl border border-border bg-card p-5 transition-all duration-200 hover:border-foreground/25 hover:shadow-xs"
         >
           <div class="flex items-start justify-between gap-3">
             <div class="flex min-w-0 items-start gap-3">
@@ -159,9 +159,9 @@ async function confirmDelete() {
                 <div class="flex items-center gap-2">
                   <h2 class="truncate text-sm font-semibold">{{ srv.name }}</h2>
                   <span
-                    class="size-2 shrink-0 rounded-full"
+                    class="size-2 shrink-0 rounded-full transition-colors duration-200"
                     :class="
-                      srv.enabled && srv.last_status === 'ok'
+                      srv.enabled && (srv.last_status === 'connected' || srv.last_status === 'ok')
                         ? 'bg-emerald-500'
                         : srv.enabled
                           ? 'bg-amber-500'
@@ -171,6 +171,12 @@ async function confirmDelete() {
                 </div>
                 <p class="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
                   {{ srv.transport }} · {{ srv.url }}
+                </p>
+                <p
+                  v-if="srv.last_status === 'error' && srv.last_error"
+                  class="mt-1 line-clamp-2 text-[11px] text-destructive"
+                >
+                  {{ srv.last_error }}
                 </p>
               </div>
             </div>
@@ -186,7 +192,7 @@ async function confirmDelete() {
             <div
               v-for="t in srv.cached_tools"
               :key="t.name"
-              class="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-surface-subtle px-3 py-2 text-xs"
+              class="flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-surface-subtle px-3 py-2 text-xs transition-colors duration-150 hover:border-border"
             >
               <div class="min-w-0">
                 <p class="truncate font-mono font-medium">{{ t.name }}</p>
@@ -196,7 +202,7 @@ async function confirmDelete() {
               </div>
               <label class="flex shrink-0 items-center gap-1.5 text-[10.5px] text-muted-foreground">
                 <ShieldCheck class="size-3.5" />
-                HITL
+                人工审批
                 <Switch
                   :model-value="isToolHitl(srv, t.name)"
                   @update:model-value="(val) => toggleToolHitl(srv, t.name, val)"
@@ -241,7 +247,7 @@ async function confirmDelete() {
             </div>
           </div>
         </div>
-      </div>
+      </TransitionGroup>
     </div>
 
     <Dialog v-model:open="createOpen">
@@ -267,11 +273,11 @@ async function confirmDelete() {
             <button
               v-for="tp in ['streamable_http', 'sse']"
               :key="tp"
-              class="rounded-full border px-3 py-1 font-mono text-xs"
+              class="cursor-pointer rounded-full border px-3 py-1 font-mono text-xs transition-all duration-150 active:scale-[0.97]"
               :class="
                 newTransport === tp
                   ? 'border-foreground bg-foreground text-background'
-                  : 'border-border text-muted-foreground'
+                  : 'border-border text-muted-foreground hover:bg-accent'
               "
               @click="newTransport = tp as 'streamable_http' | 'sse'"
             >

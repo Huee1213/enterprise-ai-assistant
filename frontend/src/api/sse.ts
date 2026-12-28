@@ -45,15 +45,28 @@ export async function consumeSSEStream<T = unknown>(
   if (!response.ok) {
     let detail = ''
     let code = ''
-    try {
-      const json = (await response.json()) as { detail?: unknown; code?: unknown }
-      detail = typeof json?.detail === 'string' ? json.detail : ''
-      code = typeof json?.code === 'string' ? json.code : ''
-    } catch {
-      // fall back to text
+    const rawText = await response.text().catch(() => '')
+    if (rawText) {
+      try {
+        const json = JSON.parse(rawText) as { detail?: unknown; code?: unknown }
+        if (typeof json?.detail === 'string') {
+          detail = json.detail
+        } else if (Array.isArray(json?.detail)) {
+          detail = json.detail
+            .map((d) =>
+              typeof d === 'object' && d && 'msg' in d
+                ? String((d as { msg: unknown }).msg)
+                : String(d),
+            )
+            .join('；')
+        }
+        code = typeof json?.code === 'string' ? json.code : ''
+      } catch {
+        detail = rawText
+      }
     }
     if (!detail) {
-      detail = (await response.text().catch(() => '')) || `HTTP ${response.status}`
+      detail = `HTTP ${response.status}`
     }
     if (response.status === 401) {
       if (isRevokedResponse(code, detail) && token) {

@@ -37,6 +37,11 @@ const props = withDefaults(defineProps<Props>(), {
 const theme = useThemeStore()
 const chartTheme = computed(() => (theme.isDark ? 'dark' : undefined))
 const themedOption = computed<EChartsCoreOption>(() => ({
+  animation: true,
+  animationDuration: 450,
+  animationEasing: 'cubicOut',
+  animationDurationUpdate: 320,
+  animationEasingUpdate: 'cubicOut',
   backgroundColor: 'transparent',
   textStyle: {
     fontFamily: "'Inter', 'Noto Sans SC', system-ui, sans-serif",

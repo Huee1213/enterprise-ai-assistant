@@ -130,7 +130,11 @@ async function confirmDelete() {
             </tr>
           </thead>
           <tbody class="divide-y divide-border/70">
-            <tr v-for="k in apiKeys" :key="k.id" class="hover:bg-surface-subtle">
+            <tr
+              v-for="k in apiKeys"
+              :key="k.id"
+              class="transition-colors duration-150 hover:bg-surface-subtle"
+            >
               <td class="px-4 py-3">
                 <div class="flex items-center gap-2">
                   <KeyRound class="size-3.5 text-muted-foreground" />
@@ -153,7 +157,7 @@ async function confirmDelete() {
               </td>
               <td class="px-4 py-3">
                 <span
-                  class="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                  class="rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors duration-200"
                   :class="
                     k.status === 'active'
                       ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
@@ -167,7 +171,12 @@ async function confirmDelete() {
                 {{ k.last_used_at ? formatRelativeTime(k.last_used_at) : '未使用' }}
               </td>
               <td class="px-4 py-3 font-mono text-xs text-muted-foreground">
-                {{ k.expires_at ? formatDateTime(k.expires_at).slice(0, 10) : '长期有效' }}
+                {{
+                  k.expires_at
+                    ? formatDateTime(k.expires_at).split(' ')[0] ||
+                      new Date(k.expires_at).toLocaleDateString('zh-CN')
+                    : '长期有效'
+                }}
               </td>
               <td class="px-4 py-3 text-right">
                 <div class="inline-flex items-center gap-1">
@@ -217,23 +226,26 @@ async function confirmDelete() {
             }}
           </DialogDescription>
         </DialogHeader>
-        <div v-if="!revealedKey" class="py-2">
-          <Input
-            v-model="keyName"
-            placeholder="例如：OA 流程机器人集成"
-            class="h-9 text-sm"
-            @keydown.enter="createKey"
-          />
-        </div>
-        <div
-          v-else
-          class="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5"
-        >
-          <code class="min-w-0 flex-1 break-all font-mono text-xs">{{ revealedKey }}</code>
-          <Button variant="ghost" size="icon-xs" @click="copyToken">
-            <Copy class="size-3.5" />
-          </Button>
-        </div>
+        <Transition name="panel-fade" mode="out-in">
+          <div v-if="!revealedKey" key="input" class="py-2">
+            <Input
+              v-model="keyName"
+              placeholder="例如：OA 流程机器人集成"
+              class="h-9 text-sm"
+              @keydown.enter="createKey"
+            />
+          </div>
+          <div
+            v-else
+            key="revealed"
+            class="flex items-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5"
+          >
+            <code class="min-w-0 flex-1 break-all font-mono text-xs">{{ revealedKey }}</code>
+            <Button variant="ghost" size="icon-xs" @click="copyToken">
+              <Copy class="size-3.5" />
+            </Button>
+          </div>
+        </Transition>
         <DialogFooter>
           <Button
             v-if="!revealedKey"

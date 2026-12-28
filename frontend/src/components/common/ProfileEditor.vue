@@ -256,7 +256,7 @@ defineExpose({ open, close })
               </AvatarFallback>
             </Avatar>
             <div
-              class="absolute inset-0 flex items-center justify-center rounded-full bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100"
+              class="absolute inset-0 flex items-center justify-center rounded-full bg-black/45 text-white opacity-0 transition-opacity duration-200 group-hover:opacity-100"
             >
               <Loader2 v-if="uploading" class="size-5 animate-spin" />
               <Camera v-else class="size-5" />
@@ -357,8 +357,10 @@ defineExpose({ open, close })
                 :aria-label="showPassword ? '隐藏密码' : '显示密码'"
                 @click="showPassword = !showPassword"
               >
-                <EyeOff v-if="showPassword" class="size-4" />
-                <Eye v-else class="size-4" />
+                <Transition name="icon-swap" mode="out-in">
+                  <EyeOff v-if="showPassword" key="hide" class="size-4" />
+                  <Eye v-else key="show" class="size-4" />
+                </Transition>
               </button>
             </div>
             <Button
@@ -376,23 +378,25 @@ defineExpose({ open, close })
               生成
             </Button>
           </div>
-          <div v-if="password" class="flex flex-wrap gap-1.5 pt-0.5">
-            <Badge
-              v-for="rule in [
-                { ok: pwRules.lower, label: '小写' },
-                { ok: pwRules.upper, label: '大写' },
-                { ok: pwRules.digit, label: '数字' },
-                { ok: pwRules.special, label: '特殊字符' },
-                { ok: pwRules.longEnough, label: '≥8位' },
-              ]"
-              :key="rule.label"
-              :variant="rule.ok ? 'default' : 'secondary'"
-              class="px-1.5 py-0 text-[10px]"
-            >
-              <Check v-if="rule.ok" class="size-2.5" />
-              {{ rule.label }}
-            </Badge>
-          </div>
+          <Transition name="slide-down">
+            <div v-if="password" class="flex flex-wrap gap-1.5 pt-0.5">
+              <Badge
+                v-for="rule in [
+                  { ok: pwRules.lower, label: '小写' },
+                  { ok: pwRules.upper, label: '大写' },
+                  { ok: pwRules.digit, label: '数字' },
+                  { ok: pwRules.special, label: '特殊字符' },
+                  { ok: pwRules.longEnough, label: '≥8位' },
+                ]"
+                :key="rule.label"
+                :variant="rule.ok ? 'default' : 'secondary'"
+                class="px-1.5 py-0 text-[10px] transition-colors duration-200"
+              >
+                <Check v-if="rule.ok" class="size-2.5" />
+                {{ rule.label }}
+              </Badge>
+            </div>
+          </Transition>
         </div>
 
         <div class="space-y-1.5">
@@ -407,28 +411,42 @@ defineExpose({ open, close })
             />
             <button
               type="button"
-              class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors duration-150 hover:text-foreground"
               :aria-label="showPassword2 ? '隐藏确认密码' : '显示确认密码'"
               @click="showPassword2 = !showPassword2"
             >
-              <EyeOff v-if="showPassword2" class="size-4" />
-              <Eye v-else class="size-4" />
+              <Transition name="icon-swap" mode="out-in">
+                <EyeOff v-if="showPassword2" key="hide" class="size-4" />
+                <Eye v-else key="show" class="size-4" />
+              </Transition>
             </button>
           </div>
-          <p v-if="passwordMismatch" class="flex items-center gap-1 text-[11px] text-destructive">
-            <X class="size-3" /> 两次密码输入不一致
-          </p>
-          <p
-            v-else-if="passwordMatched"
-            class="flex items-center gap-1 text-[11px] text-green-600 dark:text-green-400"
-          >
-            <Check class="size-3" /> 两次密码一致
-          </p>
+          <Transition name="slide-down" mode="out-in">
+            <p
+              v-if="passwordMismatch"
+              key="mismatch"
+              class="flex items-center gap-1 text-[11px] text-destructive"
+            >
+              <X class="size-3" /> 两次密码输入不一致
+            </p>
+            <p
+              v-else-if="passwordMatched"
+              key="matched"
+              class="flex items-center gap-1 text-[11px] text-green-600 dark:text-green-400"
+            >
+              <Check class="size-3" /> 两次密码一致
+            </p>
+          </Transition>
         </div>
 
-        <p v-if="errorMsg" class="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive">
-          {{ errorMsg }}
-        </p>
+        <Transition name="slide-down">
+          <p
+            v-if="errorMsg"
+            class="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            {{ errorMsg }}
+          </p>
+        </Transition>
 
         <Button class="w-full" :disabled="saving || !isDirty || passwordMismatch" @click="save">
           <Loader2 v-if="saving" class="size-4 animate-spin" />

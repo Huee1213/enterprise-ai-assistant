@@ -42,7 +42,7 @@ export async function uploadDocumentsBulk(
   }
   const formData = new FormData()
   for (const f of files) {
-    formData.append('files', f)
+    formData.append('files', f, f.name)
   }
   const { data } = await apiClient.post<BulkUploadResponse>(
     `/knowledge/bases/${kbId}/documents/upload-bulk`,

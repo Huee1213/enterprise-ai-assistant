@@ -11,6 +11,82 @@ declare module 'vue-router' {
   }
 }
 
+const ROUTE_LOADERS: Record<string, () => Promise<unknown>> = {
+  '/': () => import('@/views/ChatView.vue'),
+  '/prompts': () => import('@/views/PromptsHubView.vue'),
+  '/prompts/:id': () => import('@/views/PromptStudioView.vue'),
+  '/agents': () => import('@/views/AgentBuilderView.vue'),
+  '/storage': () => import('@/views/DocumentsView.vue'),
+  '/mcp': () => import('@/views/AdminMcpView.vue'),
+  '/usage': () => import('@/views/UsageAnalyticsView.vue'),
+  '/logs': () => import('@/views/LogsTraceView.vue'),
+  '/api-keys': () => import('@/views/ApiKeysView.vue'),
+  '/batches': () => import('@/views/BatchesView.vue'),
+  '/users': () => import('@/views/AdminUsers.vue'),
+  '/evaluations': () => import('@/views/EvaluationsView.vue'),
+  '/settings': () => import('@/views/SettingsView.vue'),
+}
+
+const CHART_HEAVY_ROUTES = new Set(['/usage', '/evaluations'])
+const prefetchedPaths = new Set<string>()
+
+export function prefetchRoute(path: string): void {
+  const loader = ROUTE_LOADERS[path]
+  if (!loader || prefetchedPaths.has(path)) return
+  prefetchedPaths.add(path)
+  void loader().catch(() => {
+    prefetchedPaths.delete(path)
+  })
+}
+
+export function prefetchWorkspaceRoutes(paths: string[]): () => void {
+  let cancelled = false
+  const timerIds: number[] = []
+  const idleIds: number[] = []
+
+  const unique = Array.from(new Set(paths)).filter(
+    (p) => p in ROUTE_LOADERS && !prefetchedPaths.has(p),
+  )
+  const light = unique.filter((p) => !CHART_HEAVY_ROUTES.has(p))
+  const heavy = unique.filter((p) => CHART_HEAVY_ROUTES.has(p))
+
+  const scheduleIdle = (cb: () => void, fallbackMs = 250) => {
+    if (cancelled) return
+    if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(() => {
+        if (!cancelled) cb()
+      })
+      idleIds.push(id)
+    } else {
+      const id = window.setTimeout(() => {
+        if (!cancelled) cb()
+      }, fallbackMs)
+      timerIds.push(id)
+    }
+  }
+
+  const startTimer = window.setTimeout(() => {
+    if (cancelled) return
+    scheduleIdle(() => {
+      for (const p of light) prefetchRoute(p)
+      if (heavy.length > 0) {
+        scheduleIdle(() => {
+          for (const p of heavy) prefetchRoute(p)
+        }, 400)
+      }
+    }, 250)
+  }, 500)
+  timerIds.push(startTimer)
+
+  return () => {
+    cancelled = true
+    for (const id of timerIds) window.clearTimeout(id)
+    if (typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+      for (const id of idleIds) window.cancelIdleCallback(id)
+    }
+  }
+}
+
 const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -28,7 +104,7 @@ const router = createRouter({
         {
           path: '',
           name: 'chat',
-          component: () => import('@/views/ChatView.vue'),
+          component: ROUTE_LOADERS['/']!,
         },
         {
           path: 'chat',
@@ -37,71 +113,71 @@ const router = createRouter({
         {
           path: 'prompts',
           name: 'prompts',
-          component: () => import('@/views/PromptsHubView.vue'),
+          component: ROUTE_LOADERS['/prompts']!,
         },
         {
           path: 'prompts/:id',
           name: 'prompt-studio',
-          component: () => import('@/views/PromptStudioView.vue'),
+          component: ROUTE_LOADERS['/prompts/:id']!,
         },
         {
           path: 'agents',
           name: 'agents',
-          component: () => import('@/views/AgentBuilderView.vue'),
+          component: ROUTE_LOADERS['/agents']!,
           meta: { requiredPermission: 'agent.config' },
         },
         {
           path: 'storage',
           name: 'storage',
-          component: () => import('@/views/DocumentsView.vue'),
+          component: ROUTE_LOADERS['/storage']!,
           meta: { requiredGroup: 'knowledge' },
         },
         {
           path: 'mcp',
           name: 'mcp',
-          component: () => import('@/views/AdminMcpView.vue'),
+          component: ROUTE_LOADERS['/mcp']!,
           meta: { requiredPermission: 'mcp.manage' },
         },
         {
           path: 'usage',
           name: 'usage',
-          component: () => import('@/views/UsageAnalyticsView.vue'),
+          component: ROUTE_LOADERS['/usage']!,
           meta: { requiredPermission: 'audit.view' },
         },
         {
           path: 'logs',
           name: 'logs',
-          component: () => import('@/views/LogsTraceView.vue'),
+          component: ROUTE_LOADERS['/logs']!,
           meta: { requiredPermission: 'audit.view' },
         },
         {
           path: 'api-keys',
           name: 'api-keys',
-          component: () => import('@/views/ApiKeysView.vue'),
+          component: ROUTE_LOADERS['/api-keys']!,
           meta: { requiredPermission: 'apikeys.manage' },
         },
         {
           path: 'batches',
           name: 'batches',
-          component: () => import('@/views/BatchesView.vue'),
+          component: ROUTE_LOADERS['/batches']!,
           meta: { requiredPermission: 'batches.view' },
         },
         {
           path: 'users',
           name: 'users',
-          component: () => import('@/views/AdminUsers.vue'),
+          component: ROUTE_LOADERS['/users']!,
           meta: { requiredGroup: 'users' },
         },
         {
           path: 'evaluations',
           name: 'evaluations',
-          component: () => import('@/views/EvaluationsView.vue'),
+          component: ROUTE_LOADERS['/evaluations']!,
           meta: { requiredPermission: 'evals.manage' },
         },
         {
           path: 'settings',
           name: 'settings',
-          component: () => import('@/views/SettingsView.vue'),
+          component: ROUTE_LOADERS['/settings']!,
         },
         {
           path: 'admin',

@@ -67,9 +67,15 @@ function openLogs(job: BackgroundJobItem) {
 async function handleRetry(job: BackgroundJobItem) {
   retryingId.value = job.id
   try {
-    await retryJob(job.id)
+    const updated = await retryJob(job.id)
     await invalidateJobs()
-    toast.success(`任务「${job.name}」重试完成`)
+    if (updated.status === 'failed') {
+      toast.error(updated.error_message || `任务「${job.name}」重试仍失败`)
+    } else if (updated.status === 'running' || updated.status === 'queued') {
+      toast.info(`任务「${job.name}」已重新入队执行`)
+    } else {
+      toast.success(`任务「${job.name}」重试完成`)
+    }
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '任务重试失败')
   } finally {
@@ -89,7 +95,7 @@ async function handleRetry(job: BackgroundJobItem) {
           </p>
         </div>
         <span
-          class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs"
+          class="inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition-colors duration-300"
           :class="
             workerAlive
               ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-400'
@@ -97,10 +103,10 @@ async function handleRetry(job: BackgroundJobItem) {
           "
         >
           <span
-            class="size-1.5 rounded-full"
+            class="size-1.5 rounded-full transition-colors duration-300"
             :class="workerAlive ? 'bg-emerald-500' : 'bg-amber-500'"
           />
-          {{ workerAlive ? 'Worker 在线' : 'Worker 待心跳' }}
+          {{ workerAlive ? '执行节点在线' : '执行节点待心跳' }}
         </span>
       </div>
 
@@ -108,7 +114,7 @@ async function handleRetry(job: BackgroundJobItem) {
         <button
           v-for="opt in filterOptions"
           :key="opt.id"
-          class="rounded-full border px-3 py-1 text-xs transition-colors"
+          class="cursor-pointer rounded-full border px-3 py-1 text-xs transition-all duration-150 active:scale-[0.97]"
           :class="
             filter === opt.id
               ? 'border-foreground bg-foreground text-background'
@@ -135,7 +141,11 @@ async function handleRetry(job: BackgroundJobItem) {
             </tr>
           </thead>
           <tbody class="divide-y divide-border/70">
-            <tr v-for="j in jobs" :key="j.id" class="hover:bg-surface-subtle">
+            <tr
+              v-for="j in jobs"
+              :key="j.id"
+              class="transition-colors duration-150 hover:bg-surface-subtle"
+            >
               <td class="px-4 py-3">
                 <p class="font-medium">{{ j.name }}</p>
                 <p class="font-mono text-[10.5px] text-muted-foreground">
@@ -146,7 +156,7 @@ async function handleRetry(job: BackgroundJobItem) {
               <td class="px-4 py-3 text-xs text-muted-foreground">{{ typeLabel(j.job_type) }}</td>
               <td class="px-4 py-3">
                 <span
-                  class="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                  class="rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors duration-200"
                   :class="statusInfo(j.status).cls"
                 >
                   {{ statusInfo(j.status).label }}
@@ -160,7 +170,7 @@ async function handleRetry(job: BackgroundJobItem) {
                   </span>
                 </div>
               </td>
-              <td class="px-4 py-3 text-xs">{{ j.triggered_by || 'system' }}</td>
+              <td class="px-4 py-3 text-xs">{{ j.triggered_by || '系统' }}</td>
               <td class="px-4 py-3 text-right">
                 <div class="inline-flex gap-1">
                   <Button
@@ -199,8 +209,14 @@ async function handleRetry(job: BackgroundJobItem) {
           </SheetDescription>
         </SheetHeader>
         <div
+          v-if="logJob?.error_message"
+          class="mt-4 rounded-xl border border-destructive/30 bg-destructive/5 p-3 text-xs text-destructive"
+        >
+          {{ logJob.error_message }}
+        </div>
+        <div
           v-if="logJob"
-          class="mt-5 space-y-2 rounded-xl border border-border bg-surface-subtle p-4 font-mono text-[11.5px] leading-relaxed"
+          class="mt-4 space-y-2 rounded-xl border border-border bg-surface-subtle p-4 font-mono text-[11.5px] leading-relaxed"
         >
           <p v-for="(line, i) in logJob.logs" :key="i">{{ line }}</p>
           <p v-if="!logJob.logs?.length" class="text-muted-foreground">暂无执行日志输出</p>

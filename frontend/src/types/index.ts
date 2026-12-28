@@ -28,6 +28,20 @@ export interface MessageHitl {
   status: 'pending' | 'approved' | 'rejected'
 }
 
+export interface ChatAttachmentItem {
+  id: string
+  filename: string
+  relative_path: string
+  kind: 'document' | 'image'
+  content_type: string
+  file_size: number
+  char_count: number
+  preview?: string
+  truncated?: boolean
+  status?: 'ready' | 'error'
+  error?: string
+}
+
 export interface Message {
   id: string
   role: 'user' | 'assistant' | 'system'
@@ -35,6 +49,7 @@ export interface Message {
   model?: string
   timestamp: Date
   sources?: Source[]
+  attachments?: ChatAttachmentItem[]
   steps?: AgentStep[]
   reasoning?: string
   usage?: TokenUsage
@@ -89,6 +104,7 @@ export interface ChatRequest {
   use_agent?: boolean
   mode?: 'agent' | 'rag'
   kb_ids?: string[]
+  attachment_ids?: string[]
   folder_id?: string | null
   prompt_id?: string | null
 }
@@ -125,6 +141,7 @@ export interface ConversationMessageDTO {
   content: string
   reasoning?: string
   sources?: Source[]
+  attachments?: ChatAttachmentItem[]
   steps?: AgentStep[]
   hitl?: MessageHitl | null
   usage?: TokenUsage

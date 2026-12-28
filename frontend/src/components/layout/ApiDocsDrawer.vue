@@ -95,7 +95,7 @@ async function copyCode(key: string, text: string) {
           <SheetTitle class="text-base">API 与流式接入文档</SheetTitle>
         </div>
         <SheetDescription class="text-xs">
-          支持 JWT 或 <code>sk-ent-...</code> API Key 鉴权，兼容 SSE 流式问答与 Prompt 模板调用。
+          支持 JWT 或 <code>sk-ent-...</code> API 密钥鉴权，兼容 SSE 流式问答与提示词模板调用。
         </SheetDescription>
       </SheetHeader>
 
@@ -120,8 +120,10 @@ async function copyCode(key: string, text: string) {
                 class="absolute top-2.5 right-2.5"
                 @click="copyCode('curl', curlSnippet)"
               >
-                <Check v-if="copiedTab === 'curl'" class="size-3.5" />
-                <Copy v-else class="size-3.5" />
+                <Transition name="icon-swap" mode="out-in">
+                  <Check v-if="copiedTab === 'curl'" key="check" class="size-3.5" />
+                  <Copy v-else key="copy" class="size-3.5" />
+                </Transition>
               </Button>
               <pre
                 class="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-foreground"
@@ -137,8 +139,10 @@ async function copyCode(key: string, text: string) {
                 class="absolute top-2.5 right-2.5"
                 @click="copyCode('python', pythonSnippet)"
               >
-                <Check v-if="copiedTab === 'python'" class="size-3.5" />
-                <Copy v-else class="size-3.5" />
+                <Transition name="icon-swap" mode="out-in">
+                  <Check v-if="copiedTab === 'python'" key="check" class="size-3.5" />
+                  <Copy v-else key="copy" class="size-3.5" />
+                </Transition>
               </Button>
               <pre
                 class="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-foreground"
@@ -154,8 +158,10 @@ async function copyCode(key: string, text: string) {
                 class="absolute top-2.5 right-2.5"
                 @click="copyCode('ts', tsSnippet)"
               >
-                <Check v-if="copiedTab === 'ts'" class="size-3.5" />
-                <Copy v-else class="size-3.5" />
+                <Transition name="icon-swap" mode="out-in">
+                  <Check v-if="copiedTab === 'ts'" key="check" class="size-3.5" />
+                  <Copy v-else key="copy" class="size-3.5" />
+                </Transition>
               </Button>
               <pre
                 class="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-foreground"
@@ -167,19 +173,27 @@ async function copyCode(key: string, text: string) {
         <div class="space-y-2.5">
           <p class="text-xs font-medium text-foreground">核心 SSE 事件契约</p>
           <div class="divide-y divide-border rounded-xl border border-border text-xs">
-            <div class="flex items-center justify-between gap-2 px-3.5 py-2.5">
+            <div
+              class="flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors duration-150 hover:bg-surface-subtle"
+            >
               <code class="font-mono text-foreground">token</code>
               <span class="text-muted-foreground">增量文本流输出</span>
             </div>
-            <div class="flex items-center justify-between gap-2 px-3.5 py-2.5">
+            <div
+              class="flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors duration-150 hover:bg-surface-subtle"
+            >
               <code class="font-mono text-foreground">sources</code>
-              <span class="text-muted-foreground">Rerank 后命中切片与引用得分</span>
+              <span class="text-muted-foreground">重排后命中切片与引用得分</span>
             </div>
-            <div class="flex items-center justify-between gap-2 px-3.5 py-2.5">
+            <div
+              class="flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors duration-150 hover:bg-surface-subtle"
+            >
               <code class="font-mono text-foreground">approval_required</code>
-              <span class="text-muted-foreground">HITL 敏感工具审批挂起事件</span>
+              <span class="text-muted-foreground">敏感工具人工审批挂起事件</span>
             </div>
-            <div class="flex items-center justify-between gap-2 px-3.5 py-2.5">
+            <div
+              class="flex items-center justify-between gap-2 px-3.5 py-2.5 transition-colors duration-150 hover:bg-surface-subtle"
+            >
               <code class="font-mono text-foreground">usage</code>
               <span class="text-muted-foreground">Token 消耗、TTFT 与总耗时</span>
             </div>

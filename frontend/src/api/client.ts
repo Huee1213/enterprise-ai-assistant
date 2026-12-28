@@ -123,7 +123,18 @@ apiClient.interceptors.response.use(
   async (error) => {
     const status = error.response?.status
     const body = error.response?.data as { code?: unknown; detail?: unknown } | undefined
-    const detailStr = typeof body?.detail === 'string' ? body.detail : ''
+    const detailStr =
+      typeof body?.detail === 'string'
+        ? body.detail
+        : Array.isArray(body?.detail)
+          ? body.detail
+              .map((d) =>
+                typeof d === 'object' && d && 'msg' in d
+                  ? String((d as { msg: unknown }).msg)
+                  : String(d),
+              )
+              .join('；')
+          : ''
     const codeStr = typeof body?.code === 'string' ? body.code : ''
     const token = getStoredToken()
     const originalRequest = error.config as RetryableRequestConfig | undefined

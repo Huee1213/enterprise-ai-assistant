@@ -16,8 +16,10 @@ const theme = useThemeStore()
         :aria-label="theme.isDark ? '切换至浅色模式' : '切换至深色模式'"
         @click="theme.toggle()"
       >
-        <Sun v-if="theme.isDark" class="size-4" />
-        <Moon v-else class="size-4" />
+        <Transition name="icon-swap" mode="out-in">
+          <Sun v-if="theme.isDark" key="sun" class="size-4" />
+          <Moon v-else key="moon" class="size-4" />
+        </Transition>
       </Button>
     </TooltipTrigger>
     <TooltipContent side="bottom">

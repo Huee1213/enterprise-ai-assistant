@@ -1,59 +1,196 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef } from 'vue'
-import { ArrowUp, Database, Sparkles, Square } from '@lucide/vue'
+import {
+  AlertCircle,
+  ArrowUp,
+  Check,
+  CheckCircle2,
+  Cpu,
+  FileText,
+  FileUp,
+  FolderOpen,
+  FolderUp,
+  Image as ImageIcon,
+  Loader2,
+  Paperclip,
+  Plus,
+  Sparkles,
+  Square,
+  X,
+} from '@lucide/vue'
 import type { KnowledgeBase } from '@/types'
-import { Button } from '@/components/ui/button'
+import { extractFilesFromDataTransfer, UPLOAD_ACCEPT_ATTR } from '@/utils/upload'
 import { Checkbox } from '@/components/ui/checkbox'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+
+export interface UploadedItemSummary {
+  id: string
+  label: string
+  kind: 'file' | 'folder' | 'image'
+  fileCount: number
+  kbName?: string
+  attachmentIds?: string[]
+  status: 'uploading' | 'done' | 'error'
+  progress?: number
+  detail?: string
+}
 
 interface Props {
   disabled?: boolean
   isStreaming?: boolean
   agentMode?: boolean
+  canvasOpen?: boolean
   knowledgeBases?: KnowledgeBase[]
   selectedKbIds?: string[]
+  uploading?: boolean
+  uploadedItems?: UploadedItemSummary[]
+  hasPendingAttachments?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
   disabled: false,
   isStreaming: false,
   agentMode: true,
+  canvasOpen: false,
   knowledgeBases: () => [],
   selectedKbIds: () => [],
+  uploading: false,
+  uploadedItems: () => [],
+  hasPendingAttachments: false,
 })
 
 const emit = defineEmits<{
   send: [message: string]
   stop: []
   toggleAgentMode: []
+  toggleCanvas: []
   toggleKb: [kbId: string]
   clearKbs: []
+  uploadFiles: [payload: { files: File[]; source: 'file' | 'folder' | 'drop' }]
+  dismissUpload: [id: string]
 }>()
 
 const input = ref('')
+const isMultiline = ref(false)
+const isDragging = ref(false)
+let dragDepth = 0
+
 const textareaRef = useTemplateRef<HTMLTextAreaElement>('textareaRef')
+const fileInputRef = useTemplateRef<HTMLInputElement>('fileInputRef')
+const folderInputRef = useTemplateRef<HTMLInputElement>('folderInputRef')
+const folderInputAttrs: Record<string, string> = { webkitdirectory: '', directory: '' }
 
 const kbButtonLabel = computed(() => {
   if (!props.selectedKbIds.length) {
     return props.knowledgeBases.length > 0
       ? `全部知识库 (${props.knowledgeBases.length})`
-      : '全部知识库'
+      : '知识库'
   }
   return `已选知识库 (${props.selectedKbIds.length})`
 })
+
+const modeButtonLabel = computed(() => (props.agentMode ? 'Agent 模式' : '纯 RAG 模式'))
+const canSubmit = computed(() => Boolean(input.value.trim()) || props.hasPendingAttachments)
 
 function adjustHeight() {
   const el = textareaRef.value
   if (!el) return
   el.style.height = 'auto'
-  el.style.height = `${Math.min(el.scrollHeight, 180)}px`
+  if (el.scrollHeight > 0) {
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`
+    isMultiline.value = el.scrollHeight > 44
+  } else {
+    el.style.height = ''
+    isMultiline.value = false
+  }
+}
+
+function focusTextarea() {
+  if (props.disabled || props.isStreaming) return
+  textareaRef.value?.focus()
+}
+
+function openFilePicker() {
+  if (props.disabled || props.uploading) return
+  fileInputRef.value?.click()
+}
+
+function openFolderPicker() {
+  if (props.disabled || props.uploading) return
+  folderInputRef.value?.click()
+}
+
+function handleFileInputChange(ev: Event) {
+  const target = ev.target as HTMLInputElement
+  const files = Array.from(target.files ?? [])
+  target.value = ''
+  if (files.length) {
+    emit('uploadFiles', { files, source: 'file' })
+  }
+}
+
+function handleFolderInputChange(ev: Event) {
+  const target = ev.target as HTMLInputElement
+  const files = Array.from(target.files ?? [])
+  target.value = ''
+  if (files.length) {
+    emit('uploadFiles', { files, source: 'folder' })
+  }
+}
+
+function handleDragEnter() {
+  dragDepth += 1
+  if (!props.disabled && !props.uploading) {
+    isDragging.value = true
+  }
+}
+
+function handleDragLeave() {
+  dragDepth = Math.max(0, dragDepth - 1)
+  if (dragDepth === 0) {
+    isDragging.value = false
+  }
+}
+
+async function handleDrop(ev: DragEvent) {
+  dragDepth = 0
+  isDragging.value = false
+  if (props.disabled || props.uploading || !ev.dataTransfer) return
+  const files = await extractFilesFromDataTransfer(ev.dataTransfer)
+  if (files.length) {
+    emit('uploadFiles', { files, source: 'drop' })
+  }
+}
+
+function itemStatusText(item: UploadedItemSummary): string {
+  if (item.status === 'uploading') {
+    return item.progress !== undefined ? `解析中 ${item.progress}%` : '解析中'
+  }
+  if (item.status === 'error') {
+    return item.detail || '解析失败'
+  }
+  return item.detail || '已解析'
 }
 
 async function handleSubmit() {
   const text = input.value.trim()
-  if (!text || props.disabled || props.isStreaming) return
+  if (
+    (!text && !props.hasPendingAttachments) ||
+    props.disabled ||
+    props.isStreaming ||
+    props.uploading
+  ) {
+    return
+  }
   emit('send', text)
   input.value = ''
+  isMultiline.value = false
   await nextTick()
   adjustHeight()
 }
@@ -69,41 +206,232 @@ function handleKeydown(event: KeyboardEvent) {
 function handleToggleKb(kbId: string) {
   emit('toggleKb', kbId)
 }
+
+function selectMode(targetAgentMode: boolean) {
+  if (props.agentMode !== targetAgentMode) {
+    emit('toggleAgentMode')
+  }
+}
 </script>
 
 <template>
   <div class="shrink-0 px-5 pt-2 pb-4">
-    <div class="mx-auto max-w-2xl rounded-2xl border border-border bg-surface-pill p-2.5 shadow-xs">
-      <textarea
-        ref="textareaRef"
-        v-model="input"
-        rows="2"
-        placeholder="你想了解或起草什么企业内容？"
-        :disabled="props.disabled || props.isStreaming"
-        class="max-h-[180px] w-full resize-none bg-transparent px-1.5 text-[13.5px] leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-        @keydown="handleKeydown"
-        @input="adjustHeight"
-      />
-      <div class="mt-1.5 flex items-center justify-between gap-2">
-        <div class="flex min-w-0 flex-wrap items-center gap-1.5">
-          <Button
-            variant="outline"
-            size="xs"
-            class="h-7 gap-1 rounded-full bg-background px-2.5 text-[11.5px]"
-            @click="emit('toggleAgentMode')"
+    <div class="mx-auto w-full max-w-2xl">
+      <!-- Uploaded Summary Chips -->
+      <TransitionGroup
+        name="chip"
+        tag="div"
+        :class="
+          props.uploadedItems.length > 0
+            ? 'mb-2 flex flex-wrap items-center gap-1.5 px-1'
+            : 'flex flex-wrap items-center gap-1.5 px-1'
+        "
+      >
+        <div
+          v-for="item in props.uploadedItems"
+          :key="item.id"
+          class="inline-flex max-w-full items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-2.5 py-1 text-[11.5px] text-foreground transition-colors duration-150"
+        >
+          <Loader2
+            v-if="item.status === 'uploading'"
+            class="size-3.5 shrink-0 animate-spin text-muted-foreground"
+          />
+          <AlertCircle
+            v-else-if="item.status === 'error'"
+            class="size-3.5 shrink-0 text-destructive"
+          />
+          <ImageIcon
+            v-else-if="item.kind === 'image'"
+            class="size-3.5 shrink-0 text-muted-foreground"
+          />
+          <FolderOpen
+            v-else-if="item.kind === 'folder'"
+            class="size-3.5 shrink-0 text-foreground"
+          />
+          <CheckCircle2
+            v-else-if="item.status === 'done' && item.kind === 'file'"
+            class="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400"
+          />
+          <FileText v-else class="size-3.5 shrink-0 text-muted-foreground" />
+
+          <span class="max-w-[180px] truncate font-medium">{{ item.label }}</span>
+          <span
+            v-if="item.kind === 'folder' && item.fileCount > 0"
+            class="shrink-0 text-[10.5px] tabular-nums text-muted-foreground"
           >
-            <Sparkles class="size-3" />
-            {{ props.agentMode ? 'Agent 模式' : '纯 RAG 模式' }}
-          </Button>
+            {{ item.fileCount }} 个文件
+          </span>
+          <span
+            class="shrink-0 text-[10.5px]"
+            :class="item.status === 'error' ? 'text-destructive' : 'text-muted-foreground'"
+          >
+            · {{ itemStatusText(item) }}
+          </span>
+          <button
+            type="button"
+            class="ml-0.5 inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-all duration-150 hover:bg-accent hover:text-foreground active:scale-90"
+            aria-label="移除提示"
+            @click="emit('dismissUpload', item.id)"
+          >
+            <X class="size-3" />
+          </button>
+        </div>
+      </TransitionGroup>
+
+      <!-- Hidden File & Folder Inputs -->
+      <input
+        ref="fileInputRef"
+        type="file"
+        multiple
+        :accept="UPLOAD_ACCEPT_ATTR"
+        class="hidden"
+        @change="handleFileInputChange"
+      />
+      <input
+        ref="folderInputRef"
+        type="file"
+        multiple
+        v-bind="folderInputAttrs"
+        class="hidden"
+        @change="handleFolderInputChange"
+      />
+
+      <!-- Row 1: Main Pill Input Bar -->
+      <div
+        class="flex gap-2.5 rounded-[28px] bg-surface-pill p-2 transition-all duration-200 ease-out focus-within:ring-1 focus-within:ring-border"
+        :class="[
+          isMultiline ? 'items-end' : 'items-center',
+          isDragging ? 'bg-accent/60 ring-2 ring-foreground/30' : '',
+        ]"
+        @click="focusTextarea"
+        @dragenter.prevent="handleDragEnter"
+        @dragover.prevent
+        @dragleave="handleDragLeave"
+        @drop.prevent="handleDrop"
+      >
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <button
+              type="button"
+              class="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-foreground/80 transition-all duration-150 hover:bg-background/80 hover:text-foreground active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-45"
+              :disabled="props.disabled || props.uploading"
+              title="上传文件或文件夹供 AI 解析"
+              aria-label="上传文件或文件夹"
+              @click.stop
+            >
+              <Transition name="icon-swap" mode="out-in">
+                <Loader2 v-if="props.uploading" key="loading" class="size-[18px] animate-spin" />
+                <Paperclip v-else key="clip" class="size-[18px]" :stroke-width="1.9" />
+              </Transition>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" side="top" :side-offset="8" class="w-60">
+            <DropdownMenuItem
+              class="flex cursor-pointer items-start gap-2.5 py-2"
+              @click="openFilePicker"
+            >
+              <FileUp class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-foreground">上传文件</p>
+                <p class="text-[11px] text-muted-foreground">
+                  PDF、Word、Excel、PPT、图片、文本与代码等
+                </p>
+              </div>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              class="flex cursor-pointer items-start gap-2.5 py-2"
+              @click="openFolderPicker"
+            >
+              <FolderUp class="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-foreground">上传文件夹</p>
+                <p class="text-[11px] text-muted-foreground">递归读取文件夹内常用文件供 AI 解读</p>
+              </div>
+            </DropdownMenuItem>
+            <div
+              class="mt-1 border-t border-border/60 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+            >
+              仅用于当前对话解析解读，不存入知识库
+            </div>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <textarea
+          ref="textareaRef"
+          v-model="input"
+          rows="1"
+          :placeholder="
+            isDragging ? '松开鼠标即可解析文件或文件夹...' : '你想了解或起草什么企业内容？'
+          "
+          :disabled="props.disabled || props.isStreaming"
+          class="max-h-[180px] min-h-9 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] leading-6 text-foreground placeholder:text-muted-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+          @click.stop
+          @keydown="handleKeydown"
+          @input="adjustHeight"
+        />
+
+        <Transition name="icon-swap" mode="out-in">
+          <button
+            v-if="props.isStreaming"
+            key="stop"
+            type="button"
+            class="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-destructive text-white transition-all duration-150 hover:bg-destructive/90 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive/40"
+            title="停止响应"
+            aria-label="停止响应"
+            @click.stop="emit('stop')"
+          >
+            <Square class="size-3.5 fill-current" />
+          </button>
+
+          <button
+            v-else
+            key="send"
+            type="button"
+            class="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-all duration-150 hover:bg-primary/90 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:bg-foreground/20 disabled:text-white dark:disabled:bg-foreground/20 dark:disabled:text-foreground/45"
+            :disabled="props.disabled || props.uploading || !canSubmit"
+            title="发送"
+            aria-label="发送消息"
+            @click.stop="handleSubmit"
+          >
+            <ArrowUp class="size-[18px]" :stroke-width="2" />
+          </button>
+        </Transition>
+      </div>
+
+      <!-- Row 2: Detached Minimalist Action Bar -->
+      <div class="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-2.5">
+        <div class="flex min-w-0 flex-wrap items-center gap-3.5 sm:gap-5">
+          <button
+            type="button"
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-foreground transition-all duration-150 hover:bg-accent/70 active:scale-[0.97]"
+            :class="props.canvasOpen ? 'bg-accent/80' : ''"
+            :aria-pressed="props.canvasOpen"
+            title="打开或收起协作文档画布"
+            @click="emit('toggleCanvas')"
+          >
+            <Sparkles
+              class="size-[15px] shrink-0 transition-colors duration-150"
+              :class="props.canvasOpen ? 'text-foreground' : 'text-muted-foreground'"
+              :stroke-width="1.75"
+            />
+            <span>协作画布</span>
+          </button>
 
           <Popover v-if="props.knowledgeBases.length > 0">
             <PopoverTrigger as-child>
               <button
                 type="button"
-                class="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-background/70 hover:text-foreground"
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-foreground transition-all duration-150 hover:bg-accent/70 active:scale-[0.97]"
+                :class="props.selectedKbIds.length > 0 ? 'bg-accent/80' : ''"
                 title="选择检索知识库范围"
               >
-                <Database class="size-3 shrink-0" />
+                <Plus
+                  class="size-[15px] shrink-0 transition-colors duration-150"
+                  :class="
+                    props.selectedKbIds.length > 0 ? 'text-foreground' : 'text-muted-foreground'
+                  "
+                  :stroke-width="1.9"
+                />
                 <span>{{ kbButtonLabel }}</span>
               </button>
             </PopoverTrigger>
@@ -113,7 +441,7 @@ function handleToggleKb(kbId: string) {
                 <button
                   v-if="props.selectedKbIds.length > 0"
                   type="button"
-                  class="cursor-pointer text-[11px] text-foreground underline underline-offset-2"
+                  class="cursor-pointer text-[11px] text-foreground underline underline-offset-2 transition-opacity duration-150 hover:opacity-75"
                   @click="emit('clearKbs')"
                 >
                   全部
@@ -123,7 +451,7 @@ function handleToggleKb(kbId: string) {
                 <label
                   v-for="kb in props.knowledgeBases"
                   :key="kb.id"
-                  class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors hover:bg-accent"
+                  class="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors duration-150 hover:bg-accent"
                 >
                   <Checkbox
                     :model-value="props.selectedKbIds.includes(kb.id)"
@@ -139,42 +467,53 @@ function handleToggleKb(kbId: string) {
           </Popover>
           <span
             v-else
-            class="inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11.5px] text-muted-foreground"
+            class="inline-flex items-center gap-1.5 px-1.5 py-1 text-[13px] font-medium text-muted-foreground"
           >
-            <Database class="size-3" />
-            {{ kbButtonLabel }}
+            <Plus class="size-[15px] shrink-0" :stroke-width="1.9" />
+            <span>{{ kbButtonLabel }}</span>
           </span>
         </div>
 
-        <Button
-          v-if="props.isStreaming"
-          type="button"
-          variant="destructive"
-          size="icon-sm"
-          class="shrink-0 rounded-full"
-          title="停止响应"
-          aria-label="停止响应"
-          @click="emit('stop')"
-        >
-          <Square class="size-3.5 fill-current" />
-        </Button>
-
-        <Button
-          v-else
-          type="button"
-          size="icon-sm"
-          class="shrink-0 rounded-full"
-          :disabled="props.disabled || !input.trim()"
-          title="发送"
-          aria-label="发送消息"
-          @click="handleSubmit"
-        >
-          <ArrowUp class="size-4" />
-        </Button>
+        <DropdownMenu>
+          <DropdownMenuTrigger as-child>
+            <button
+              type="button"
+              class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-foreground transition-all duration-150 hover:bg-accent/70 active:scale-[0.97]"
+              title="切换问答模式"
+            >
+              <Cpu class="size-[15px] shrink-0 text-muted-foreground" :stroke-width="1.75" />
+              <span>{{ modeButtonLabel }}</span>
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" class="w-52">
+            <DropdownMenuItem
+              class="flex cursor-pointer items-start justify-between gap-2 py-2"
+              @click="selectMode(true)"
+            >
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-foreground">Agent 模式</p>
+                <p class="text-[11px] text-muted-foreground">工具调用、自主检索与审批拦截</p>
+              </div>
+              <Check v-if="props.agentMode" class="mt-0.5 size-3.5 shrink-0 text-foreground" />
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              class="flex cursor-pointer items-start justify-between gap-2 py-2"
+              @click="selectMode(false)"
+            >
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-foreground">纯 RAG 模式</p>
+                <p class="text-[11px] text-muted-foreground">仅基于企业知识库检索直接作答</p>
+              </div>
+              <Check v-if="!props.agentMode" class="mt-0.5 size-3.5 shrink-0 text-foreground" />
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
+
+      <!-- Row 3: Subtle Disclaimer -->
+      <p class="mt-2.5 text-center text-[10.5px] text-muted-foreground/75">
+        内容由 AI 生成，重要信息请核对企业原始文档引用
+      </p>
     </div>
-    <p class="mt-2 text-center text-[10.5px] text-muted-foreground">
-      内容由 AI 生成，重要信息请核对企业原始文档引用
-    </p>
   </div>
 </template>

@@ -106,7 +106,7 @@ function detailSummary(detail: Record<string, unknown>): string {
                 class="border-b border-border bg-surface-subtle text-[11.5px] font-medium text-muted-foreground"
               >
                 <tr>
-                  <th class="px-4 py-3">Trace / 问题摘要</th>
+                  <th class="px-4 py-3">追踪 ID / 问题摘要</th>
                   <th class="px-4 py-3">模型</th>
                   <th class="px-4 py-3">状态</th>
                   <th class="px-4 py-3">成员</th>
@@ -118,7 +118,7 @@ function detailSummary(detail: Record<string, unknown>): string {
                 <tr
                   v-for="tr in traces"
                   :key="tr.id"
-                  class="cursor-pointer transition-colors hover:bg-surface-subtle"
+                  class="cursor-pointer transition-colors duration-150 hover:bg-surface-subtle"
                   @click="openTrace(tr)"
                 >
                   <td class="px-4 py-3">
@@ -132,14 +132,22 @@ function detailSummary(detail: Record<string, unknown>): string {
                   <td class="px-4 py-3 font-mono text-xs">{{ tr.model }}</td>
                   <td class="px-4 py-3">
                     <span
-                      class="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                      class="rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors duration-200"
                       :class="
                         tr.status === 'ok'
                           ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                          : 'bg-destructive/10 text-destructive'
+                          : tr.status === 'interrupted'
+                            ? 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
+                            : 'bg-destructive/10 text-destructive'
                       "
                     >
-                      {{ tr.status === 'ok' ? '成功' : '异常' }}
+                      {{
+                        tr.status === 'ok'
+                          ? '成功'
+                          : tr.status === 'interrupted'
+                            ? '待审批'
+                            : '异常'
+                      }}
                     </span>
                   </td>
                   <td class="px-4 py-3 text-xs">{{ tr.username }}</td>
@@ -175,7 +183,11 @@ function detailSummary(detail: Record<string, unknown>): string {
                 </tr>
               </thead>
               <tbody class="divide-y divide-border/70">
-                <tr v-for="a in auditLogs" :key="a.id" class="hover:bg-surface-subtle">
+                <tr
+                  v-for="a in auditLogs"
+                  :key="a.id"
+                  class="transition-colors duration-150 hover:bg-surface-subtle"
+                >
                   <td class="px-4 py-3 text-xs text-muted-foreground">
                     {{ formatDateTime(a.created_at) }}
                   </td>
@@ -214,19 +226,25 @@ function detailSummary(detail: Record<string, unknown>): string {
           <div class="rounded-xl border border-border bg-surface-subtle p-3.5 text-xs">
             {{ activeTrace.query_preview || `${activeTrace.mode} 调用详情` }}
           </div>
+          <div
+            v-if="activeTrace.error_message"
+            class="rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive"
+          >
+            {{ activeTrace.error_message }}
+          </div>
           <div class="grid grid-cols-3 gap-2 text-center">
             <div class="rounded-xl border border-border p-2.5">
-              <p class="text-[10.5px] text-muted-foreground">Prompt</p>
+              <p class="text-[10.5px] text-muted-foreground">输入 Token</p>
               <p class="mt-0.5 font-mono text-sm font-semibold">{{ activeTrace.prompt_tokens }}</p>
             </div>
             <div class="rounded-xl border border-border p-2.5">
-              <p class="text-[10.5px] text-muted-foreground">Completion</p>
+              <p class="text-[10.5px] text-muted-foreground">输出 Token</p>
               <p class="mt-0.5 font-mono text-sm font-semibold">
                 {{ activeTrace.completion_tokens }}
               </p>
             </div>
             <div class="rounded-xl border border-border p-2.5">
-              <p class="text-[10.5px] text-muted-foreground">Span 数</p>
+              <p class="text-[10.5px] text-muted-foreground">阶段数</p>
               <p class="mt-0.5 font-mono text-sm font-semibold">{{ activeSpans.length }}</p>
             </div>
           </div>
@@ -238,7 +256,7 @@ function detailSummary(detail: Record<string, unknown>): string {
               </div>
               <div class="h-2.5 w-full overflow-hidden rounded-full bg-surface-pill">
                 <div
-                  class="h-full rounded-full bg-foreground"
+                  class="animate-bar-grow h-full rounded-full bg-foreground"
                   :style="{
                     marginLeft: `${Math.min(90, (sp.startMs / Math.max(1, activeTrace.latency_ms)) * 100)}%`,
                     width: `${Math.max(4, (sp.durationMs / Math.max(1, activeTrace.latency_ms)) * 100)}%`,

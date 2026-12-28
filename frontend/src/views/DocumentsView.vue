@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, useTemplateRef, watch } from 'vue'
+import { computed, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { Database, FileText, Plus, RotateCw, Search, Trash2, Upload } from '@lucide/vue'
 import { deleteDocument, uploadDocument } from '@/api/documents'
@@ -40,6 +40,7 @@ const activeTab = ref('docs')
 const searchDoc = ref('')
 const uploading = ref(false)
 const fileInputRef = useTemplateRef<HTMLInputElement>('fileInputRef')
+let pollTimer: ReturnType<typeof setInterval> | null = null
 
 const playgroundQuery = ref('')
 const playgroundRan = ref(false)
@@ -56,11 +57,43 @@ const deleteTarget = ref<{ kind: 'kb' | 'doc'; id: string; name: string } | null
 const deleting = ref(false)
 
 const knowledgeBases = computed(() => kbQuery.data.value ?? [])
+const rawDocs = computed(() => docsQuery.data.value ?? [])
 const docs = computed(() => {
   const kw = searchDoc.value.trim().toLowerCase()
-  const list = docsQuery.data.value ?? []
+  const list = rawDocs.value
   if (!kw) return list
   return list.filter((d) => d.filename.toLowerCase().includes(kw))
+})
+const hasProcessingDocs = computed(() =>
+  rawDocs.value.some(
+    (d) => d.status === 'pending' || d.status === 'parsing' || d.status === 'embedding',
+  ),
+)
+
+function stopDocPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer)
+    pollTimer = null
+  }
+}
+
+watch(
+  hasProcessingDocs,
+  (active) => {
+    if (active && !pollTimer) {
+      pollTimer = setInterval(() => {
+        void invalidateDocs()
+        void invalidateKbs()
+      }, 2000)
+    } else if (!active) {
+      stopDocPolling()
+    }
+  },
+  { immediate: true },
+)
+
+onUnmounted(() => {
+  stopDocPolling()
 })
 
 watch(
@@ -239,13 +272,13 @@ async function confirmDelete() {
       </div>
 
       <!-- KB Cards -->
-      <div class="grid gap-3 md:grid-cols-3">
+      <TransitionGroup name="list" tag="div" class="grid gap-3 md:grid-cols-3">
         <div
           v-for="kb in knowledgeBases"
           :key="kb.id"
           role="button"
           tabindex="0"
-          class="group cursor-pointer rounded-2xl border p-4 text-left transition-colors"
+          class="group cursor-pointer rounded-2xl border p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xs active:scale-[0.99]"
           :class="
             selectedKbId === kb.id
               ? 'border-foreground/40 bg-surface-subtle'
@@ -263,7 +296,7 @@ async function confirmDelete() {
                 {{ visibilityLabel(kb.visibility) }}
               </span>
               <button
-                class="rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                class="rounded p-0.5 text-muted-foreground opacity-0 transition-all duration-150 hover:text-destructive active:scale-90 group-hover:opacity-100"
                 title="删除知识库"
                 aria-label="删除知识库"
                 @click="askDeleteKb($event, kb.id, kb.name)"
@@ -278,12 +311,12 @@ async function confirmDelete() {
             {{ kb.doc_count }} 文档 · {{ kb.chunk_count }} 切片
           </p>
         </div>
-      </div>
+      </TransitionGroup>
 
       <Tabs v-model="activeTab">
         <TabsList>
           <TabsTrigger value="docs" class="text-xs">文档列表</TabsTrigger>
-          <TabsTrigger value="playground" class="text-xs">召回测试 (Playground)</TabsTrigger>
+          <TabsTrigger value="playground" class="text-xs">召回测试</TabsTrigger>
         </TabsList>
 
         <TabsContent value="docs" class="mt-4 space-y-3">
@@ -302,7 +335,11 @@ async function confirmDelete() {
                 </tr>
               </thead>
               <tbody class="divide-y divide-border/70">
-                <tr v-for="d in docs" :key="d.id" class="hover:bg-surface-subtle">
+                <tr
+                  v-for="d in docs"
+                  :key="d.id"
+                  class="transition-colors duration-150 hover:bg-surface-subtle"
+                >
                   <td class="px-4 py-3">
                     <span class="flex items-center gap-2 font-medium">
                       <FileText class="size-3.5 text-muted-foreground" />
@@ -315,7 +352,8 @@ async function confirmDelete() {
                   <td class="px-4 py-3 font-mono text-xs tabular-nums">{{ d.chunk_count }}</td>
                   <td class="px-4 py-3">
                     <span
-                      class="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                      class="rounded-full px-2 py-0.5 text-[10.5px] font-medium transition-colors duration-200"
+                      :title="d.status === 'failed' ? d.error_message || '解析失败' : undefined"
                       :class="
                         d.status === 'ready'
                           ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
@@ -329,9 +367,18 @@ async function confirmDelete() {
                           ? '已就绪'
                           : d.status === 'failed'
                             ? '解析失败'
-                            : '向量化中'
+                            : d.status === 'parsing'
+                              ? '解析中'
+                              : '向量化中'
                       }}
                     </span>
+                    <p
+                      v-if="d.status === 'failed' && d.error_message"
+                      class="mt-1 max-w-[220px] truncate text-[10.5px] text-destructive"
+                      :title="d.error_message"
+                    >
+                      {{ d.error_message }}
+                    </p>
                   </td>
                   <td class="px-4 py-3 text-right">
                     <div class="inline-flex items-center gap-1.5">
@@ -388,26 +435,32 @@ async function confirmDelete() {
             </Button>
           </div>
           <div v-if="playgroundRan" class="space-y-3">
-            <div
-              v-for="hit in hits"
-              :key="`${hit.doc_id}-${hit.chunk_index}`"
-              class="rounded-2xl border border-border bg-card p-4"
-            >
-              <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span class="font-semibold">
-                  {{ hit.source }}
-                  <span class="font-mono text-muted-foreground">#{{ hit.chunk_index }}</span>
-                </span>
-                <div class="flex items-center gap-2 font-mono text-[10.5px] text-muted-foreground">
-                  <span class="rounded-full bg-surface-pill px-2 py-0.5 text-foreground">
-                    RRF {{ Number(hit.rrf_score ?? hit.score ?? 0).toFixed(3) }}
+            <TransitionGroup name="list" tag="div" class="space-y-3">
+              <div
+                v-for="hit in hits"
+                :key="`${hit.doc_id}-${hit.chunk_index}`"
+                class="rounded-2xl border border-border bg-card p-4 transition-all duration-200 hover:border-foreground/25"
+              >
+                <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span class="font-semibold">
+                    {{ hit.source }}
+                    <span class="font-mono text-muted-foreground">#{{ hit.chunk_index }}</span>
                   </span>
-                  <span>Vec {{ Number(hit.vector_score ?? hit.vec_score ?? 0).toFixed(3) }}</span>
-                  <span>BM25 {{ Number(hit.bm25_score ?? hit.lex_score ?? 0).toFixed(2) }}</span>
+                  <div
+                    class="flex items-center gap-2 font-mono text-[10.5px] text-muted-foreground"
+                  >
+                    <span class="rounded-full bg-surface-pill px-2 py-0.5 text-foreground">
+                      RRF {{ Number(hit.rrf_score ?? hit.score ?? 0).toFixed(3) }}
+                    </span>
+                    <span
+                      >向量 {{ Number(hit.vector_score ?? hit.vec_score ?? 0).toFixed(3) }}</span
+                    >
+                    <span>BM25 {{ Number(hit.bm25_score ?? hit.lex_score ?? 0).toFixed(2) }}</span>
+                  </div>
                 </div>
+                <p class="mt-2 text-xs leading-relaxed text-foreground/85">{{ hit.content }}</p>
               </div>
-              <p class="mt-2 text-xs leading-relaxed text-foreground/85">{{ hit.content }}</p>
-            </div>
+            </TransitionGroup>
             <p
               v-if="!hits.length && !testing"
               class="rounded-2xl border border-dashed border-border py-10 text-center text-xs text-muted-foreground"
@@ -436,11 +489,11 @@ async function confirmDelete() {
                 { id: 'private', label: '私有' },
               ]"
               :key="opt.id"
-              class="rounded-full border px-3 py-1 text-xs"
+              class="cursor-pointer rounded-full border px-3 py-1 text-xs transition-all duration-150 active:scale-[0.97]"
               :class="
                 newKbVisibility === opt.id
                   ? 'border-foreground bg-foreground text-background'
-                  : 'border-border text-muted-foreground'
+                  : 'border-border text-muted-foreground hover:bg-accent'
               "
               @click="newKbVisibility = opt.id as 'public' | 'department' | 'private'"
             >
