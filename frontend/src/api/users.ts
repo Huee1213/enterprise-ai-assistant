@@ -8,6 +8,7 @@ import type {
   UserDataStats,
   UserFactItem,
   UserInfo,
+  UserKBMembership,
   UserMessageItem,
   UserSummaryItem,
 } from '@/types'
@@ -21,11 +22,14 @@ export async function createEmployee(payload: {
   username: string
   password: string
   display_name: string
-  employee_id: string
+  employee_id?: string
   department?: string
+  phone?: string
   role?: 'employee' | 'admin'
+  monthly_token_quota?: number | null
+  quota_enforce?: boolean
 }) {
-  const { data } = await apiClient.post('/users', {
+  const { data } = await apiClient.post<UserInfo>('/users', {
     ...payload,
     role: payload.role ?? 'employee',
   })
@@ -36,10 +40,14 @@ export async function createAdmin(payload: {
   username: string
   password: string
   display_name: string
-  employee_id: string
+  employee_id?: string
+  department?: string
+  phone?: string
   permissions: string[]
+  monthly_token_quota?: number | null
+  quota_enforce?: boolean
 }) {
-  const { data } = await apiClient.post('/auth/admins', payload)
+  const { data } = await apiClient.post<UserInfo>('/auth/admins', payload)
   return data
 }
 
@@ -54,9 +62,12 @@ export async function updateUser(
     phone?: string
     password?: string
     is_active?: boolean
+    monthly_token_quota?: number | null
+    clear_monthly_token_quota?: boolean
+    quota_enforce?: boolean
   },
 ) {
-  const { data } = await apiClient.put(`/users/${userId}`, payload)
+  const { data } = await apiClient.put<UserInfo>(`/users/${userId}`, payload)
   return data
 }
 
@@ -64,15 +75,42 @@ export async function deleteUser(userId: string): Promise<void> {
   await apiClient.delete(`/users/${userId}`)
 }
 
-export async function batchDeleteUsers(userIds: string[]): Promise<void> {
-  await apiClient.post('/users/batch-delete', { user_ids: userIds })
+export async function batchDeleteUsers(userIds: string[]): Promise<{ deleted: number }> {
+  const { data } = await apiClient.post<{ deleted: number }>('/users/batch-delete', {
+    user_ids: userIds,
+  })
+  return data
+}
+
+export async function batchUpdateUsers(payload: {
+  user_ids: string[]
+  is_active?: boolean
+  department?: string
+  monthly_token_quota?: number | null
+  clear_monthly_token_quota?: boolean
+  quota_enforce?: boolean
+}): Promise<{ updated: number }> {
+  const { data } = await apiClient.post<{ updated: number }>('/users/batch-update', payload)
+  return data
+}
+
+export async function forceLogoutUser(userId: string): Promise<void> {
+  await apiClient.post(`/users/${userId}/force-logout`)
+}
+
+export async function fetchUserKnowledgeBases(userId: string): Promise<UserKBMembership[]> {
+  const { data } = await apiClient.get<UserKBMembership[]>(`/users/${userId}/knowledge-bases`)
+  return data
 }
 
 export async function batchImportUsers(
   users: ImportRow[],
   defaultPassword: string,
-): Promise<{ results: ImportResultItem[] }> {
+): Promise<{ total: number; created: number; failed: number; results: ImportResultItem[] }> {
   const { data } = await apiClient.post<{
+    total?: number
+    created?: number
+    failed?: number
     results?: ImportResultItem[]
     errors?: { username?: string; error?: string }[]
   }>('/users/batch-import', {
@@ -80,7 +118,12 @@ export async function batchImportUsers(
     default_password: defaultPassword,
   })
   if (Array.isArray(data.results)) {
-    return { results: data.results }
+    return {
+      total: data.total ?? data.results.length,
+      created: data.created ?? data.results.filter((r) => r.status === 'created').length,
+      failed: data.failed ?? data.results.filter((r) => r.status !== 'created').length,
+      results: data.results,
+    }
   }
   const fallback: ImportResultItem[] = (data.errors || []).map((e) => ({
     employee_id: e.username || '',
@@ -88,7 +131,36 @@ export async function batchImportUsers(
     status: 'failed',
     reason: e.error,
   }))
-  return { results: fallback }
+  return {
+    total: fallback.length,
+    created: 0,
+    failed: fallback.length,
+    results: fallback,
+  }
+}
+
+export async function batchImportUsersFile(
+  file: File,
+  defaultPassword: string,
+): Promise<{ total: number; created: number; failed: number; results: ImportResultItem[] }> {
+  const form = new FormData()
+  form.append('file', file)
+  const { data } = await apiClient.post<{
+    total?: number
+    created?: number
+    failed?: number
+    results?: ImportResultItem[]
+  }>('/users/batch-import-file', form, {
+    params: { default_password: defaultPassword },
+    headers: { 'Content-Type': 'multipart/form-data' },
+  })
+  const results = data.results ?? []
+  return {
+    total: data.total ?? results.length,
+    created: data.created ?? results.filter((r) => r.status === 'created').length,
+    failed: data.failed ?? results.filter((r) => r.status !== 'created').length,
+    results,
+  }
 }
 
 export async function checkEmployeeIds(employeeIds: string[]): Promise<EmployeeIdCheckItem[]> {
@@ -101,13 +173,15 @@ export async function checkEmployeeIds(employeeIds: string[]): Promise<EmployeeI
 export async function fetchPermissionsCatalog(): Promise<PermissionCatalog> {
   const { data } = await apiClient.get<PermissionCatalog | PermissionGroup[]>('/auth/permissions')
   if (Array.isArray(data)) {
-    return { groups: data }
+    return { groups: data, templates: [] }
   }
-  return { groups: data?.groups || [] }
+  return { groups: data?.groups || [], templates: data?.templates || [] }
 }
 
 export async function updateAdminPermissions(adminId: string, permissions: string[]) {
-  const { data } = await apiClient.put(`/auth/admins/${adminId}/permissions`, { permissions })
+  const { data } = await apiClient.put<UserInfo>(`/auth/admins/${adminId}/permissions`, {
+    permissions,
+  })
   return data
 }
 
@@ -227,6 +301,26 @@ export async function bulkDeleteUserMessages(userId: string, messageIds: number[
   await apiClient.post(`/users/${userId}/messages/bulk-delete`, {
     message_ids: messageIds,
   })
+}
+
+export async function deleteUserMessage(userId: string, messageId: number): Promise<void> {
+  await apiClient.delete(`/users/${userId}/messages/${messageId}`)
+}
+
+export async function deleteUserFact(userId: string, factId: number): Promise<void> {
+  await apiClient.delete(`/users/${userId}/facts/${factId}`)
+}
+
+export async function bulkDeleteUserFacts(userId: string, ids: number[]): Promise<void> {
+  await apiClient.post(`/users/${userId}/facts/bulk-delete`, { ids })
+}
+
+export async function deleteUserSummary(userId: string, summaryId: number): Promise<void> {
+  await apiClient.delete(`/users/${userId}/summaries/${summaryId}`)
+}
+
+export async function bulkDeleteUserSummaries(userId: string, ids: number[]): Promise<void> {
+  await apiClient.post(`/users/${userId}/summaries/bulk-delete`, { ids })
 }
 
 export async function clearAllUserData(userId: string): Promise<void> {

@@ -142,6 +142,71 @@ PERM_GROUPS: list[dict] = [
     },
 ]
 
+PERM_TEMPLATES: list[dict] = [
+    {
+        "key": "kb_admin",
+        "label": "知识库管理员",
+        "description": "负责知识库维护、文档上传解析与异步入库监控",
+        "permissions": [
+            PERM_DASHBOARD,
+            PERM_KB_VIEW,
+            PERM_KB_MANAGE,
+            PERM_KB_UPLOAD,
+            PERM_KB_DELETE,
+            PERM_KB_DOWNLOAD,
+            PERM_BATCHES_VIEW,
+        ],
+    },
+    {
+        "key": "ai_engineer",
+        "label": "AI 应用工程师",
+        "description": "负责智能体编排、提示词工程、MCP 连接器与评测优化",
+        "permissions": [
+            PERM_DASHBOARD,
+            PERM_KB_VIEW,
+            PERM_AGENT_CONFIG,
+            PERM_MCP_MANAGE,
+            PERM_PROMPTS_MANAGE,
+            PERM_EVALS_MANAGE,
+            PERM_BATCHES_VIEW,
+        ],
+    },
+    {
+        "key": "ops_auditor",
+        "label": "运维审计员",
+        "description": "负责用量追踪、调用链审计、API 密钥治理与数据合规检查",
+        "permissions": [
+            PERM_DASHBOARD,
+            PERM_AUDIT_VIEW,
+            PERM_BATCHES_VIEW,
+            PERM_APIKEYS_MANAGE,
+            PERM_USER_VIEW,
+            PERM_USER_VIEW_DATA,
+        ],
+    },
+    {
+        "key": "user_admin",
+        "label": "成员管理员",
+        "description": "负责企业组织成员维护、批量导入与账号生命周期管理",
+        "permissions": [
+            PERM_DASHBOARD,
+            PERM_USER_VIEW,
+            PERM_USER_CREATE,
+            PERM_USER_EDIT,
+            PERM_USER_DELETE,
+            PERM_USER_IMPORT,
+            PERM_USER_VIEW_DATA,
+            PERM_ADMIN_VIEW,
+        ],
+    },
+    {
+        "key": "full_admin",
+        "label": "全权管理员",
+        "description": "拥有全部 21 项系统细粒度管理权限",
+        "permissions": list(ALL_PERMISSIONS),
+    },
+]
+
 
 def expand_permissions(raw_perms: list[str] | None) -> list[str]:
     if not raw_perms:

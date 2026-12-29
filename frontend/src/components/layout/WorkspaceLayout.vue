@@ -167,7 +167,9 @@ const manageItems = computed(() => [
     label: '成员与权限',
     path: '/users',
     icon: Users,
-    visible: auth.effectiveIsAdmin && auth.hasGroupPermission('users'),
+    visible:
+      auth.effectiveIsAdmin &&
+      (auth.hasGroupPermission('users') || auth.hasGroupPermission('system.admins')),
   },
 ])
 

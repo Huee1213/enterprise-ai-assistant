@@ -8,6 +8,7 @@ declare module 'vue-router' {
     requiresAdmin?: boolean
     requiredPermission?: string
     requiredGroup?: string
+    requiredAnyGroup?: string[]
   }
 }
 
@@ -166,7 +167,7 @@ const router = createRouter({
           path: 'users',
           name: 'users',
           component: ROUTE_LOADERS['/users']!,
-          meta: { requiredGroup: 'users' },
+          meta: { requiredAnyGroup: ['users', 'system.admins'] },
         },
         {
           path: 'evaluations',
@@ -236,6 +237,12 @@ router.beforeEach(async (to) => {
     return '/'
   }
   if (to.meta.requiredGroup && !auth.hasGroupPermission(to.meta.requiredGroup)) {
+    return '/'
+  }
+  if (
+    to.meta.requiredAnyGroup &&
+    !to.meta.requiredAnyGroup.some((group) => auth.hasGroupPermission(group))
+  ) {
     return '/'
   }
   return true

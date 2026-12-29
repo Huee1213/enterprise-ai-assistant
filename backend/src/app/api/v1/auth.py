@@ -14,7 +14,12 @@ from app.api.deps import get_current_user, require_permission, require_super_adm
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.exceptions import BadRequestError, NotFoundError
-from app.core.permissions import PERM_ADMIN_MANAGE, PERM_ADMIN_VIEW, PERM_GROUPS
+from app.core.permissions import (
+    PERM_ADMIN_MANAGE,
+    PERM_ADMIN_VIEW,
+    PERM_GROUPS,
+    PERM_TEMPLATES,
+)
 from app.core.redis import redis_manager
 from app.core.storage import get_avatar_storage
 from app.models.user import User
@@ -196,7 +201,7 @@ async def update_preferences(
 
 @router.get("/permissions")
 async def get_permissions(current_user: dict[str, Any] = Depends(get_current_user)):
-    return PERM_GROUPS
+    return {"groups": PERM_GROUPS, "templates": PERM_TEMPLATES}
 
 
 @router.get("/admins", response_model=list[UserPublic])
@@ -222,7 +227,10 @@ async def create_admin(
         display_name=body.display_name,
         employee_id=body.employee_id,
         phone=body.phone,
+        department=body.department,
         permissions=body.permissions,
+        monthly_token_quota=body.monthly_token_quota,
+        quota_enforce=body.quota_enforce,
     )
     await audit_service.record_audit(
         db,
@@ -230,7 +238,13 @@ async def create_admin(
         user=admin_user,
         resource_type="user",
         resource_id=pub["id"],
-        detail={"username": pub["username"]},
+        detail={
+            "username": pub["username"],
+            "department": pub["department"],
+            "permissions_count": len(pub["permissions"]),
+            "monthly_token_quota": pub["monthly_token_quota"],
+            "quota_enforce": pub["quota_enforce"],
+        },
         request=request,
     )
     return pub

@@ -43,6 +43,10 @@ def user_to_public(user: User, *, is_online: bool = False, tokens_30d: int = 0) 
         "phone": user.phone or "",
         "department": user.department or "默认部门",
         "tokens_30d": int(tokens_30d),
+        "monthly_token_quota": (
+            int(user.monthly_token_quota) if user.monthly_token_quota is not None else None
+        ),
+        "quota_enforce": bool(user.quota_enforce),
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
         "is_active": bool(user.is_active),
         "is_online": is_online,
@@ -152,6 +156,17 @@ async def refresh_tokens(
     active_refresh = await redis_manager.get_active_refresh_jti(user_id)
     if active_refresh is not None and active_refresh != jti:
         raise UnauthorizedError("账号已在其他地方登录，请重新登录", code="SESSION_REVOKED")
+    if active_refresh is None:
+        revoked_row = (
+            await db.execute(
+                select(UserSession.is_revoked).where(
+                    UserSession.user_id == user_id,
+                    UserSession.refresh_jti_hash == hash_token_jti(jti),
+                )
+            )
+        ).scalar_one_or_none()
+        if revoked_row is True:
+            raise UnauthorizedError("登录会话已失效，请重新登录", code="SESSION_REVOKED")
 
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
     if not user or not user.is_active:
@@ -176,6 +191,8 @@ async def create_user_account(
     department: str = "默认部门",
     avatar_url: str = "",
     permissions: list[str] | None = None,
+    monthly_token_quota: int | None = None,
+    quota_enforce: bool = False,
 ) -> dict[str, Any]:
     username = username.strip()
     if not USERNAME_RE.match(username):
@@ -186,6 +203,12 @@ async def create_user_account(
     if display_name and len(display_name) > 100:
         raise BadRequestError("显示名称不超过 100 个字符")
     validate_avatar_url(avatar_url)
+
+    quota_val: int | None = None
+    if monthly_token_quota is not None:
+        quota_val = int(monthly_token_quota)
+        if quota_val < 1_000 or quota_val > 1_000_000_000:
+            raise BadRequestError("个人月度 Token 配额须在 1,000 到 1,000,000,000 之间")
 
     existing = (await db.execute(select(User).where(User.username == username))).scalar_one_or_none()
     if existing:
@@ -224,6 +247,8 @@ async def create_user_account(
         avatar_url=avatar_url,
         phone=phone.strip(),
         department=(department or "默认部门").strip()[:100],
+        monthly_token_quota=quota_val,
+        quota_enforce=bool(quota_enforce) if quota_val is not None else False,
         permissions=expand_permissions(permissions or []),
         is_active=True,
     )

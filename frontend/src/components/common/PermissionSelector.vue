@@ -35,12 +35,14 @@ interface Props {
   loading?: boolean
   columns?: 1 | 2
   showCode?: boolean
+  disabled?: boolean
 }
 
 const props = withDefaults(defineProps<Props>(), {
   loading: false,
   columns: 1,
   showCode: false,
+  disabled: false,
 })
 
 const emit = defineEmits<{
@@ -50,7 +52,12 @@ const emit = defineEmits<{
 const selectedSet = computed(() => new Set(props.modelValue))
 const totalCount = computed(() => props.groups.reduce((sum, g) => sum + g.perms.length, 0))
 
+function isGroupAllSelected(group: PermissionGroup): boolean {
+  return group.perms.length > 0 && group.perms.every((p) => selectedSet.value.has(p.key))
+}
+
 function toggle(key: string) {
+  if (props.disabled) return
   const next = new Set(props.modelValue)
   if (next.has(key)) {
     next.delete(key)
@@ -65,10 +72,31 @@ function toggle(key: string) {
   }
   emit('update:modelValue', Array.from(next))
 }
+
+function toggleGroup(group: PermissionGroup) {
+  if (props.disabled) return
+  const next = new Set(props.modelValue)
+  if (isGroupAllSelected(group)) {
+    for (const p of group.perms) {
+      next.delete(p.key)
+      for (const child of CHILD_PERMS[p.key] || []) {
+        next.delete(child)
+      }
+    }
+  } else {
+    for (const p of group.perms) {
+      next.add(p.key)
+      for (const parent of PERM_DEPS[p.key] || []) {
+        next.add(parent)
+      }
+    }
+  }
+  emit('update:modelValue', Array.from(next))
+}
 </script>
 
 <template>
-  <div v-if="props.loading" class="text-xs text-muted-foreground py-4 text-center">
+  <div v-if="props.loading" class="py-4 text-center text-xs text-muted-foreground">
     权限项加载中...
   </div>
   <div v-else class="space-y-4">
@@ -80,37 +108,47 @@ function toggle(key: string) {
         >
           {{ group.label }}
         </span>
+        <button
+          v-if="!props.disabled && group.perms.length > 1"
+          type="button"
+          class="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-surface-pill hover:text-foreground"
+          @click="toggleGroup(group)"
+        >
+          {{ isGroupAllSelected(group) ? '取消' : '全选' }}
+        </button>
         <Separator class="flex-1" />
       </div>
       <div
         :class="
           props.columns === 2
-            ? 'grid grid-cols-1 sm:grid-cols-2 gap-1.5'
+            ? 'grid grid-cols-1 gap-1.5 sm:grid-cols-2'
             : 'grid grid-cols-1 gap-1.5'
         "
       >
         <label
           v-for="perm in group.perms"
           :key="perm.key"
-          class="flex cursor-pointer select-none items-center gap-2.5 rounded-lg border px-3 py-2 transition-colors"
-          :class="
+          class="flex select-none items-center gap-2.5 rounded-lg border px-3 py-2 transition-colors"
+          :class="[
+            props.disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer',
             selectedSet.has(perm.key)
               ? 'border-primary/40 bg-primary/5 text-foreground'
-              : 'border-border text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/30'
-          "
+              : 'border-border text-muted-foreground hover:border-muted-foreground/30 hover:bg-muted/30',
+          ]"
         >
           <Checkbox
             :model-value="selectedSet.has(perm.key)"
+            :disabled="props.disabled"
             @update:model-value="toggle(perm.key)"
           />
           <span class="flex-1 text-xs font-medium">{{ perm.label }}</span>
-          <Badge v-if="props.showCode" variant="outline" class="font-mono text-[9px] px-1.5 py-0">
+          <Badge v-if="props.showCode" variant="outline" class="px-1.5 py-0 font-mono text-[9px]">
             {{ perm.key.split('.').pop() }}
           </Badge>
         </label>
       </div>
     </div>
-    <p class="text-center text-[11px] text-muted-foreground/70">
+    <p class="text-center text-[11px] text-muted-foreground/70 tabular-nums">
       已选 {{ selectedSet.size }} / {{ totalCount }} 项
     </p>
   </div>

@@ -43,6 +43,8 @@ class UserPublic(BaseModel):
     phone: str = ""
     department: str = "默认部门"
     tokens_30d: int = 0
+    monthly_token_quota: int | None = None
+    quota_enforce: bool = False
     last_login_at: str | None = None
     is_active: bool = True
     is_online: bool = False
@@ -76,6 +78,8 @@ class RegisterUserRequest(BaseModel):
     department: str = "默认部门"
     role: str = "employee"
     permissions: list[str] = Field(default_factory=list)
+    monthly_token_quota: int | None = Field(default=None, ge=1_000, le=1_000_000_000)
+    quota_enforce: bool = False
 
 
 class UpdateProfileRequest(BaseModel):
@@ -95,6 +99,9 @@ class UpdateUserRequest(BaseModel):
     department: str | None = None
     role: str | None = None
     is_active: bool | None = None
+    monthly_token_quota: int | None = Field(default=None, ge=1_000, le=1_000_000_000)
+    clear_monthly_token_quota: bool = False
+    quota_enforce: bool | None = None
 
 
 class UpdateAdminPermissionsRequest(BaseModel):
@@ -107,6 +114,23 @@ class CheckEmployeeIdsRequest(BaseModel):
 
 class BatchDeleteUsersRequest(BaseModel):
     user_ids: list[str] = Field(default_factory=list)
+
+
+class BatchUpdateUsersRequest(BaseModel):
+    user_ids: list[str] = Field(default_factory=list)
+    is_active: bool | None = None
+    department: str | None = None
+    monthly_token_quota: int | None = Field(default=None, ge=1_000, le=1_000_000_000)
+    clear_monthly_token_quota: bool = False
+    quota_enforce: bool | None = None
+
+
+class UserKBMembershipOut(BaseModel):
+    kb_id: str
+    kb_name: str
+    visibility: str
+    role: str
+    doc_count: int = 0
 
 
 class BatchImportUsersRequest(BaseModel):

@@ -44,6 +44,13 @@ class BadRequestError(AppException):
         super().__init__(400, code, detail)
 
 
+class TooManyRequestsError(AppException):
+    def __init__(
+        self, detail: str = "请求过于频繁或配额已用尽", code: str = "QUOTA_EXCEEDED"
+    ) -> None:
+        super().__init__(429, code, detail)
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppException)
     async def _app_exc_handler(_request: Request, exc: AppException) -> JSONResponse:

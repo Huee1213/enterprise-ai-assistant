@@ -92,3 +92,452 @@ async def test_employee_rbac_blocks_admin_endpoints(client: AsyncClient) -> None
     assert (await client.get("/api/v1/mcp/servers", headers=emp_hdr)).status_code == 403
     assert (await client.get("/api/v1/audit/logs", headers=emp_hdr)).status_code == 403
     assert (await client.get("/api/v1/agent/config", headers=emp_hdr)).status_code == 403
+
+
+async def test_permissions_catalog_templates_and_admin_creation(client: AsyncClient) -> None:
+    from app.core.permissions import ALL_PERMISSIONS
+
+    super_auth = await login_as(client)
+    hdr = {"Authorization": f"Bearer {super_auth['access_token']}"}
+
+    cat_resp = await client.get("/api/v1/auth/permissions", headers=hdr)
+    assert cat_resp.status_code == 200
+    cat = cat_resp.json()
+    assert len(cat["groups"]) == 11
+    total_perms = sum(len(g["perms"]) for g in cat["groups"])
+    assert total_perms == 21
+    assert len(cat["templates"]) == 5
+    for tpl in cat["templates"]:
+        assert tpl["key"] and tpl["label"] and tpl["permissions"]
+        assert set(tpl["permissions"]).issubset(set(ALL_PERMISSIONS))
+
+    # Create admin with department, quota, and template permissions
+    tpl_kb = next(t for t in cat["templates"] if t["key"] == "kb_admin")
+    create_resp = await client.post(
+        "/api/v1/auth/admins",
+        headers=hdr,
+        json={
+            "username": "kb_mgr",
+            "password": "Strong@1234",
+            "display_name": "知识库管理员",
+            "department": "知识工程部",
+            "permissions": tpl_kb["permissions"],
+            "monthly_token_quota": 500_000,
+            "quota_enforce": True,
+        },
+    )
+    assert create_resp.status_code == 200, create_resp.text
+    adm = create_resp.json()
+    assert adm["role"] == "admin"
+    assert adm["department"] == "知识工程部"
+    assert adm["monthly_token_quota"] == 500_000
+    assert adm["quota_enforce"] is True
+    assert set(adm["permissions"]) == set(tpl_kb["permissions"])
+
+
+async def test_hierarchy_demotion_force_logout_and_batch_update(client: AsyncClient) -> None:
+    super_auth = await login_as(client)
+    super_hdr = {"Authorization": f"Bearer {super_auth['access_token']}"}
+    super_id = super_auth["user"]["id"]
+
+    # Create sub-admin with users.view + users.edit
+    r_sub = await client.post(
+        "/api/v1/auth/admins",
+        headers=super_hdr,
+        json={
+            "username": "sub_admin",
+            "password": "SubAdmin@123",
+            "display_name": "Sub Admin",
+            "department": "HR",
+            "permissions": ["users.view", "users.edit", "system.admins.view"],
+        },
+    )
+    assert r_sub.status_code == 200
+    sub_id = r_sub.json()["id"]
+
+    # Create another admin
+    r_other = await client.post(
+        "/api/v1/auth/admins",
+        headers=super_hdr,
+        json={
+            "username": "other_admin",
+            "password": "OtherAdmin@123",
+            "display_name": "Other Admin",
+            "permissions": ["knowledge.view"],
+        },
+    )
+    assert r_other.status_code == 200
+    other_id = r_other.json()["id"]
+
+    # Create employee
+    r_emp = await client.post(
+        "/api/v1/users",
+        headers=super_hdr,
+        json={
+            "username": "bob_emp",
+            "password": "BobEmp@1234",
+            "display_name": "Bob",
+            "department": "研发部",
+            "monthly_token_quota": 2_000_000,
+            "quota_enforce": False,
+        },
+    )
+    assert r_emp.status_code == 201
+    emp_id = r_emp.json()["id"]
+
+    sub_auth = await login_as(client, username="sub_admin", password="SubAdmin@123")
+    sub_hdr = {"Authorization": f"Bearer {sub_auth['access_token']}"}
+
+    # Hierarchy protection: sub-admin cannot edit or force-logout super_admin or other_admin
+    assert (
+        await client.put(
+            f"/api/v1/users/{super_id}", headers=sub_hdr, json={"department": "Hacked"}
+        )
+    ).status_code == 403
+    assert (
+        await client.put(
+            f"/api/v1/users/{other_id}", headers=sub_hdr, json={"department": "Hacked"}
+        )
+    ).status_code == 403
+    assert (
+        await client.post(f"/api/v1/users/{other_id}/force-logout", headers=sub_hdr)
+    ).status_code == 403
+    # Cannot deactivate or force-logout self
+    assert (
+        await client.put(f"/api/v1/users/{sub_id}", headers=sub_hdr, json={"is_active": False})
+    ).status_code == 400
+    assert (
+        await client.post(f"/api/v1/users/{sub_id}/force-logout", headers=sub_hdr)
+    ).status_code == 400
+
+    # Batch update skips other_admin & super_admin for sub_admin, updates employee
+    bu_resp = await client.post(
+        "/api/v1/users/batch-update",
+        headers=sub_hdr,
+        json={
+            "user_ids": [super_id, other_id, emp_id],
+            "department": "创新中心",
+            "monthly_token_quota": 500_000,
+            "quota_enforce": True,
+        },
+    )
+    assert bu_resp.status_code == 200
+    assert bu_resp.json()["updated"] == 1
+
+    # Clear quota via batch-update
+    clear_resp = await client.post(
+        "/api/v1/users/batch-update",
+        headers=super_hdr,
+        json={"user_ids": [emp_id], "clear_monthly_token_quota": True},
+    )
+    assert clear_resp.status_code == 200
+    assert clear_resp.json()["updated"] == 1
+
+    users_list = (await client.get("/api/v1/users", headers=super_hdr)).json()
+    bob = next(u for u in users_list if u["id"] == emp_id)
+    assert bob["department"] == "创新中心"
+    assert bob["monthly_token_quota"] is None
+    assert bob["quota_enforce"] is False
+
+    # Force logout employee invalidates active session
+    emp_auth = await login_as(client, username="bob_emp", password="BobEmp@1234")
+    emp_hdr = {"Authorization": f"Bearer {emp_auth['access_token']}"}
+    assert (await client.get("/api/v1/auth/me", headers=emp_hdr)).status_code == 200
+
+    fl_resp = await client.post(f"/api/v1/users/{emp_id}/force-logout", headers=sub_hdr)
+    assert fl_resp.status_code == 200
+    me_after = await client.get("/api/v1/auth/me", headers=emp_hdr)
+    assert me_after.status_code == 401
+    assert me_after.json()["code"] == "SESSION_REVOKED"
+
+    # Demoting admin -> employee clears permissions
+    demote_resp = await client.put(
+        f"/api/v1/users/{other_id}", headers=super_hdr, json={"role": "employee"}
+    )
+    assert demote_resp.status_code == 200
+    demoted = demote_resp.json()
+    assert demoted["role"] == "employee"
+    assert demoted["permissions"] == []
+
+
+async def test_user_kb_acl_and_quota_enforcement(client: AsyncClient, db_session) -> None:
+    from app.models.audit import LlmUsageLog
+    from app.models.knowledge import KBMember, KnowledgeBase
+
+    super_auth = await login_as(client)
+    super_hdr = {"Authorization": f"Bearer {super_auth['access_token']}"}
+    super_id = super_auth["user"]["id"]
+
+    # Create employee with quota 10000 (soft warning first)
+    emp_resp = await client.post(
+        "/api/v1/users",
+        headers=super_hdr,
+        json={
+            "username": "quota_user",
+            "password": "QuotaUser@123",
+            "display_name": "Quota User",
+            "monthly_token_quota": 10_000,
+            "quota_enforce": False,
+        },
+    )
+    assert emp_resp.status_code == 201
+    emp_id = emp_resp.json()["id"]
+
+    # Add restricted KB membership
+    restricted_kb = KnowledgeBase(
+        id="kb-restricted-test",
+        name="法务受限库",
+        description="仅授权成员可访问",
+        visibility="restricted",
+        created_by=super_id,
+    )
+    db_session.add(restricted_kb)
+    await db_session.flush()
+    db_session.add(KBMember(kb_id=restricted_kb.id, user_id=emp_id, role="editor"))
+    # Insert usage logs exceeding 10,000 for both employee and super_admin
+    db_session.add(
+        LlmUsageLog(
+            user_id=emp_id,
+            username="quota_user",
+            mode="rag",
+            provider="openai",
+            model="gpt-4o-mini",
+            total_tokens=15_000,
+            status="ok",
+        )
+    )
+    db_session.add(
+        LlmUsageLog(
+            user_id=super_id,
+            username="admin",
+            mode="rag",
+            provider="openai",
+            model="gpt-4o-mini",
+            total_tokens=15_000,
+            status="ok",
+        )
+    )
+    await db_session.commit()
+
+    # Check KB ACL endpoint returns restricted membership + public default KB
+    kb_resp = await client.get(f"/api/v1/users/{emp_id}/knowledge-bases", headers=super_hdr)
+    assert kb_resp.status_code == 200
+    kbs = kb_resp.json()
+    assert any(k["kb_id"] == "kb-restricted-test" and k["role"] == "editor" for k in kbs)
+    assert any(k["role"] == "public" for k in kbs)
+
+    # Soft warning (quota_enforce=False) does NOT block chat
+    emp_auth = await login_as(client, username="quota_user", password="QuotaUser@123")
+    emp_hdr = {"Authorization": f"Bearer {emp_auth['access_token']}"}
+    soft_chat = await client.post(
+        "/api/v1/chat/simple", headers=emp_hdr, json={"message": "hello", "mode": "rag"}
+    )
+    assert soft_chat.status_code != 429
+
+    # Hard enforce (quota_enforce=True) blocks chat with 429 QUOTA_EXCEEDED
+    upd_emp = await client.put(
+        f"/api/v1/users/{emp_id}", headers=super_hdr, json={"quota_enforce": True}
+    )
+    assert upd_emp.status_code == 200
+    assert upd_emp.json()["tokens_30d"] >= 15_000
+
+    hard_chat = await client.post(
+        "/api/v1/chat/simple", headers=emp_hdr, json={"message": "hello again", "mode": "rag"}
+    )
+    assert hard_chat.status_code == 429
+    assert hard_chat.json()["code"] == "QUOTA_EXCEEDED"
+
+    # Super admin is exempt from personal quota hard enforcement
+    await client.put(
+        f"/api/v1/users/{super_id}",
+        headers=super_hdr,
+        json={"monthly_token_quota": 10_000, "quota_enforce": True},
+    )
+    super_chat = await client.post(
+        "/api/v1/chat/simple", headers=super_hdr, json={"message": "admin hello", "mode": "rag"}
+    )
+    assert super_chat.status_code != 429
+
+
+async def test_users_module_regression_guards(client: AsyncClient, db_session) -> None:
+    from sqlalchemy import select
+
+    from app.models.audit import AuditLog
+    from app.models.chat import Conversation, ConversationSummary, MemoryFact
+    from app.models.knowledge import KnowledgeBase
+
+    super_auth = await login_as(client)
+    super_hdr = {"Authorization": f"Bearer {super_auth['access_token']}"}
+    super_id = super_auth["user"]["id"]
+
+    # Create a sub-admin with users.view + users.view_data (no users.import!)
+    sub_resp = await client.post(
+        "/api/v1/auth/admins",
+        headers=super_hdr,
+        json={
+            "username": "view_data_admin",
+            "password": "ViewData@123",
+            "display_name": "View Data Admin",
+            "permissions": ["users.view", "users.view_data"],
+        },
+    )
+    assert sub_resp.status_code == 200
+    sub_auth = await login_as(client, username="view_data_admin", password="ViewData@123")
+    sub_hdr = {"Authorization": f"Bearer {sub_auth['access_token']}"}
+
+    # check-employee-ids is allowed for users.view (not only users.import)
+    chk = await client.post(
+        "/api/v1/users/check-employee-ids",
+        headers=sub_hdr,
+        json={"employee_ids": ["ADM-000001", "EMP-999999"]},
+    )
+    assert chk.status_code == 200
+    assert any(item["employee_id"] == "ADM-000001" and item["registered"] for item in chk.json())
+
+    # Self-delete returns 400
+    assert (await client.delete(f"/api/v1/users/{super_id}", headers=super_hdr)).status_code == 400
+
+    # batch-delete skips super_admin and does NOT kick super_admin's session
+    emp_resp = await client.post(
+        "/api/v1/users",
+        headers=super_hdr,
+        json={"username": "to_del_emp", "password": "ToDelEmp@123", "display_name": "To Del"},
+    )
+    assert emp_resp.status_code == 201
+    emp_id = emp_resp.json()["id"]
+    bd = await client.post(
+        "/api/v1/users/batch-delete",
+        headers=super_hdr,
+        json={"user_ids": [super_id, emp_id]},
+    )
+    assert bd.status_code == 200
+    assert bd.json()["deleted"] == 1
+    assert (await client.get("/api/v1/auth/me", headers=super_hdr)).status_code == 200
+
+    # batch-import skips blank rows, isolates failing-row rollback, and parses K/M quotas
+    bi = await client.post(
+        "/api/v1/users/batch-import",
+        headers=super_hdr,
+        json={
+            "default_password": "Import@1234",
+            "users": [
+                {"username": "  ", "display_name": "", "employee_id": ""},
+                {
+                    "employee_id": "ADM-000001",
+                    "username": "dup_adm",
+                    "display_name": "Dup",
+                    "monthly_token_quota": "500K",
+                },
+                {
+                    "employee_id": "EMP-005001",
+                    "username": "imp_k_user",
+                    "display_name": "Imp K",
+                    "monthly_token_quota": "500K",
+                },
+                {
+                    "employee_id": "EMP-005002",
+                    "username": "imp_m_user",
+                    "display_name": "Imp M",
+                    "monthly_token_quota": "1.5M",
+                },
+            ],
+        },
+    )
+    assert bi.status_code == 200
+    bi_json = bi.json()
+    assert bi_json["total"] == 3
+    assert bi_json["created"] == 2
+    assert bi_json["failed"] == 1
+
+    users_list = (await client.get("/api/v1/users", headers=super_hdr)).json()
+    u_k = next(u for u in users_list if u["username"] == "imp_k_user")
+    u_m = next(u for u in users_list if u["username"] == "imp_m_user")
+    assert u_k["monthly_token_quota"] == 500_000
+    assert u_m["monthly_token_quota"] == 1_500_000
+
+    # PUT /users/{id} audit records boolean False updates in detail.fields
+    upd = await client.put(
+        f"/api/v1/users/{u_k['id']}",
+        headers=super_hdr,
+        json={"is_active": False, "quota_enforce": False},
+    )
+    assert upd.status_code == 200
+    audit_row = (
+        (
+            await db_session.execute(
+                select(AuditLog)
+                .where(AuditLog.action == "user.update", AuditLog.resource_id == u_k["id"])
+                .order_by(AuditLog.id.desc())
+            )
+        )
+        .scalars()
+        .first()
+    )
+    assert audit_row is not None
+    assert "is_active" in audit_row.detail["fields"]
+    assert "quota_enforce" in audit_row.detail["fields"]
+
+    # super_admin KB ACL includes restricted KBs with role='super_admin'
+    rkb = KnowledgeBase(
+        id="kb-super-acl-reg",
+        name="高管机密库",
+        description="受限测试",
+        visibility="restricted",
+        created_by=super_id,
+    )
+    db_session.add(rkb)
+    await db_session.commit()
+    kb_resp = await client.get(f"/api/v1/users/{super_id}/knowledge-bases", headers=super_hdr)
+    assert kb_resp.status_code == 200
+    assert any(k["kb_id"] == "kb-super-acl-reg" and k["role"] == "super_admin" for k in kb_resp.json())
+
+    # Seed fact and summary for u_k
+    conv = Conversation(id="conv-reg-1", user_id=u_k["id"], title="Reg Conv", mode="rag")
+    db_session.add(conv)
+    await db_session.flush()
+    fact = MemoryFact(user_id=u_k["id"], content="原始记忆事实", normalized_hash="h-reg-1")
+    summary = ConversationSummary(user_id=u_k["id"], conversation_id=conv.id, summary="原始摘要")
+    db_session.add_all([fact, summary])
+    await db_session.commit()
+
+    # Empty ids=[] bulk-delete is a no-op
+    assert (
+        await client.post(
+            f"/api/v1/users/{u_k['id']}/facts/bulk-delete", headers=super_hdr, json={"ids": []}
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            f"/api/v1/users/{u_k['id']}/summaries/bulk-delete", headers=super_hdr, json={"ids": []}
+        )
+    ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/users/{u_k['id']}/facts", headers=super_hdr)
+    ).json()["total"] == 1
+    assert (
+        await client.get(f"/api/v1/users/{u_k['id']}/summaries", headers=super_hdr)
+    ).json()["total"] == 1
+
+    # Whitespace-only fact/summary edits return 400
+    assert (
+        await client.put(
+            f"/api/v1/users/{u_k['id']}/facts/{fact.id}",
+            headers=super_hdr,
+            json={"content": "   "},
+        )
+    ).status_code == 400
+    assert (
+        await client.put(
+            f"/api/v1/users/{u_k['id']}/summaries/{summary.id}",
+            headers=super_hdr,
+            json={"summary": "   "},
+        )
+    ).status_code == 400
+
+    # Sub-admin with users.view_data gets 403 mutating super_admin data
+    assert (
+        await client.post(f"/api/v1/users/{super_id}/clear-data", headers=sub_hdr)
+    ).status_code == 403
+    assert (
+        await client.delete(f"/api/v1/users/{super_id}/facts/{fact.id}", headers=sub_hdr)
+    ).status_code == 403

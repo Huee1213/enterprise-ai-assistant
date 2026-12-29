@@ -274,6 +274,8 @@ export interface UserInfo {
   display_name: string
   department?: string
   tokens_30d?: number
+  monthly_token_quota?: number | null
+  quota_enforce?: boolean
   last_login_at?: string | null
   created_at: string
   employee_id?: string | null
@@ -296,15 +298,34 @@ export interface PermissionGroup {
   perms: PermissionItem[]
 }
 
+export interface PermissionTemplate {
+  key: string
+  label: string
+  description: string
+  permissions: string[]
+}
+
 export interface PermissionCatalog {
   groups: PermissionGroup[]
+  templates?: PermissionTemplate[]
 }
 
 export interface ImportRow {
   employee_id: string
   username: string
   display_name: string
+  department?: string
+  phone?: string
   password: string
+  monthly_token_quota?: number | null
+}
+
+export interface UserKBMembership {
+  kb_id: string
+  kb_name: string
+  visibility: string
+  role: string
+  doc_count: number
 }
 
 export interface ImportResultItem {

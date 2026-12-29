@@ -42,6 +42,7 @@ from app.services import (
     memory_service,
     platform_service,
     retrieval_service,
+    user_service,
 )
 from app.workers.tasks import post_chat_memory_task, run_post_chat_memory
 
@@ -171,6 +172,7 @@ async def chat_stream(
 ):
     user_id = current_user["user_id"]
     username = current_user["username"]
+    await user_service.check_user_token_quota(db, user_id, str(current_user.get("role") or "employee"))
     mode = "rag" if body.mode == "rag" else "agent"
     cfg = await config_service.get_effective_config(db)
     allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
@@ -569,6 +571,7 @@ async def chat_simple(
     db: AsyncSession = Depends(get_db),
 ):
     user_id = current_user["user_id"]
+    await user_service.check_user_token_quota(db, user_id, str(current_user.get("role") or "employee"))
     mode = "rag" if body.mode == "rag" else "agent"
     cfg = await config_service.get_effective_config(db)
     allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(

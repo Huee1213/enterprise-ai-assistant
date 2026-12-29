@@ -21,6 +21,7 @@ const props = withDefaults(
     emptyText?: string
     disabled?: boolean
     mono?: boolean
+    inputId?: string
   }>(),
   {
     modelValue: '',
@@ -29,6 +30,7 @@ const props = withDefaults(
     emptyText: '无匹配预设，可直接输入自定义值',
     disabled: false,
     mono: true,
+    inputId: undefined,
   },
 )
 
@@ -203,6 +205,7 @@ function onKeydown(event: KeyboardEvent) {
     <PopoverAnchor as-child>
       <div ref="anchorRef" class="relative w-full">
         <input
+          :id="inputId"
           ref="inputRef"
           type="text"
           role="combobox"

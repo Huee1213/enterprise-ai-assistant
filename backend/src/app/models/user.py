@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base, JSONBType
@@ -28,6 +28,8 @@ class User(Base):
     avatar_url: Mapped[str] = mapped_column(String(500), default="")
     phone: Mapped[str] = mapped_column(String(30), default="")
     department: Mapped[str] = mapped_column(String(100), default="默认部门", nullable=False)
+    monthly_token_quota: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    quota_enforce: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     preferences: Mapped[dict] = mapped_column(JSONBType, default=dict, nullable=False)
     permissions: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)

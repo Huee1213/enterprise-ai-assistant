@@ -15,9 +15,9 @@ from app.core.database import get_db
 from app.core.exceptions import ForbiddenError, UnauthorizedError
 from app.core.permissions import expand_permissions, user_has_permission
 from app.core.redis import redis_manager
-from app.core.security import API_KEY_PREFIX, decode_token, hash_api_key
+from app.core.security import API_KEY_PREFIX, decode_token, hash_api_key, hash_token_jti
 from app.models.platform import ApiKey
-from app.models.user import User
+from app.models.user import User, UserSession
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -76,10 +76,21 @@ async def get_current_user(
     if not user_id or not jti:
         raise UnauthorizedError("登录令牌无效")
 
-    # Single-session enforcement via Valkey/Redis
+    # Single-session enforcement via Valkey/Redis, with DB revocation fallback after force-logout
     active_jti = await redis_manager.get_active_access_jti(user_id)
     if active_jti is not None and active_jti != jti:
         raise UnauthorizedError("账号已在其他地方登录，请重新登录", code="SESSION_REVOKED")
+    if active_jti is None:
+        revoked_row = (
+            await db.execute(
+                select(UserSession.is_revoked).where(
+                    UserSession.user_id == user_id,
+                    UserSession.access_jti_hash == hash_token_jti(jti),
+                )
+            )
+        ).scalar_one_or_none()
+        if revoked_row is True:
+            raise UnauthorizedError("登录会话已失效，请重新登录", code="SESSION_REVOKED")
 
     # Fetch live role/permissions so permission edits take effect immediately
     user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
