@@ -12,11 +12,18 @@ logger = structlog.get_logger(__name__)
 
 
 class AppException(Exception):
-    def __init__(self, status_code: int, code: str, detail: str) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        detail: str,
+        headers: dict[str, str] | None = None,
+    ) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.code = code
         self.detail = detail
+        self.headers = headers
 
 
 class UnauthorizedError(AppException):
@@ -46,9 +53,12 @@ class BadRequestError(AppException):
 
 class TooManyRequestsError(AppException):
     def __init__(
-        self, detail: str = "请求过于频繁或配额已用尽", code: str = "QUOTA_EXCEEDED"
+        self,
+        detail: str = "请求过于频繁或配额已用尽",
+        code: str = "QUOTA_EXCEEDED",
+        headers: dict[str, str] | None = None,
     ) -> None:
-        super().__init__(429, code, detail)
+        super().__init__(429, code, detail, headers=headers)
 
 
 def register_exception_handlers(app: FastAPI) -> None:
@@ -61,6 +71,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "detail": exc.detail,
                 "request_id": get_request_id(),
             },
+            headers=exc.headers,
         )
 
     @app.exception_handler(HTTPException)

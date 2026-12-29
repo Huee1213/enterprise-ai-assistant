@@ -6,13 +6,12 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import desc, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError
-from app.core.security import generate_api_key
 from app.models.chat import Conversation, ConversationFolder
-from app.models.platform import AgentProfile, ApiKey
+from app.models.platform import AgentProfile
 
 
 def _now() -> datetime:
@@ -277,89 +276,26 @@ async def delete_agent_profile(db: AsyncSession, agent_id: str) -> None:
     await db.commit()
 
 
-# ── API Keys ──────────────────────────────────────────────────────────────
-
-
-def _serialize_api_key(k: ApiKey) -> dict[str, Any]:
-    return {
-        "id": k.id,
-        "name": k.name,
-        "key_prefix": k.key_prefix,
-        "scopes": k.scopes if isinstance(k.scopes, list) else [],
-        "rate_limit_rpm": k.rate_limit_rpm,
-        "status": k.status,
-        "created_by": k.created_by_name,
-        "expires_at": _iso(k.expires_at) or None,
-        "last_used_at": _iso(k.last_used_at) or None,
-        "revoked_at": _iso(k.revoked_at) or None,
-        "created_at": _iso(k.created_at),
-    }
-
-
-async def list_api_keys(db: AsyncSession) -> list[dict[str, Any]]:
-    rows = (await db.execute(select(ApiKey).order_by(desc(ApiKey.created_at)))).scalars().all()
-    return [_serialize_api_key(k) for k in rows]
-
-
-async def create_api_key(
-    db: AsyncSession,
-    *,
-    user: dict[str, Any],
-    name: str,
-    scopes: list[str],
-    rate_limit_rpm: int = 120,
-    expires_at_str: str | None = None,
-) -> dict[str, Any]:
-    raw_secret, prefix, key_hash = generate_api_key()
-    expires_at: datetime | None = None
-    if expires_at_str:
-        try:
-            parsed = datetime.fromisoformat(expires_at_str.replace("Z", "+00:00"))
-            expires_at = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
-        except ValueError:
-            expires_at = None
-
-    entry = ApiKey(
-        id=str(uuid.uuid4()),
-        user_id=user["user_id"],
-        created_by_name=user.get("display_name") or user.get("username") or "",
-        name=name.strip()[:120],
-        key_prefix=prefix,
-        key_hash=key_hash,
-        scopes=scopes or ["chat:stream", "knowledge:read"],
-        rate_limit_rpm=rate_limit_rpm,
-        status="active",
-        expires_at=expires_at,
-    )
-    db.add(entry)
-    await db.commit()
-    await db.refresh(entry)
-    payload = _serialize_api_key(entry)
-    payload["raw_key"] = raw_secret
-    return payload
-
-
-async def revoke_api_key(db: AsyncSession, key_id: str) -> dict[str, Any]:
-    k = (await db.execute(select(ApiKey).where(ApiKey.id == key_id))).scalar_one_or_none()
-    if not k:
-        raise NotFoundError("API 密钥不存在")
-    k.status = "revoked"
-    k.revoked_at = _now()
-    await db.commit()
-    await db.refresh(k)
-    return _serialize_api_key(k)
-
-
-async def delete_api_key(db: AsyncSession, key_id: str) -> None:
-    k = (await db.execute(select(ApiKey).where(ApiKey.id == key_id))).scalar_one_or_none()
-    if not k:
-        raise NotFoundError("API 密钥不存在")
-    await db.delete(k)
-    await db.commit()
-
+# ── API Keys (delegated to api_key_service for modularity) ────────────────
+from app.services.api_key_service import (  # noqa: E402, F401
+    _serialize_api_key,
+    batch_delete_api_keys,
+    batch_revoke_api_keys,
+    check_api_key_token_quota,
+    create_api_key,
+    delete_api_key,
+    ensure_api_key_model_allowed,
+    get_api_key_detail,
+    get_scopes_metadata,
+    list_api_keys,
+    revoke_api_key,
+    rotate_api_key,
+    toggle_api_key,
+    update_api_key,
+    verify_api_key,
+)
 
 # ── Background Jobs (delegated to job_service for modularity) ─────────────
-
 # ── Evaluations (delegated to eval_service for modularity) ───────────────
 from app.services.eval_service import (  # noqa: E402, F401
     DEFAULT_EVAL_CASES,

@@ -574,11 +574,42 @@ async def stream_prompt_playground(
             status="error" if error_msg else "ok",
             error_message=error_msg,
             query_preview=message[:280],
+            response_preview=str(meta.get("text") or "")[:600],
             trace_detail={
                 "prompt_name": p.name,
                 "prompt_snapshot": rendered[:400],
                 "sources": sources_used,
                 "variables": merged_vars,
+                "spans": [
+                    *(
+                        [
+                            {
+                                "step": 1,
+                                "action": "retrieval",
+                                "name": "知识库上下文检索",
+                                "source": "retrieval",
+                                "input": message[:200],
+                                "output": f"命中 {len(sources_used)} 条切片",
+                                "start_ms": 0,
+                                "duration_ms": 0,
+                                "meta": f"引用 {len(sources_used)} 个来源",
+                            }
+                        ]
+                        if sources_used
+                        else []
+                    ),
+                    {
+                        "step": 2 if sources_used else 1,
+                        "action": "llm_response",
+                        "name": f"Prompt 推理 · {meta.get('model') or model_name}",
+                        "source": "llm",
+                        "input": rendered[:300],
+                        "output": str(meta.get("text") or "")[:400],
+                        "start_ms": 0,
+                        "duration_ms": max(1, int(meta.get("latency_ms") or 0)),
+                        "meta": f"TTFT {int(meta.get('ttft_ms') or 0)}ms · {int(meta.get('prompt_tokens') or 0) + int(meta.get('completion_tokens') or 0)} tok",
+                    },
+                ],
             },
         )
     if meta:
@@ -682,6 +713,23 @@ async def stream_prompt_compare(
                 status="error" if err_str else "ok",
                 error_message=err_str,
                 query_preview=message[:280],
-                trace_detail={"side": side, "prompt_name": p.name},
+                response_preview=str(m.get("text") or "")[:600],
+                trace_detail={
+                    "side": side,
+                    "prompt_name": p.name,
+                    "spans": [
+                        {
+                            "step": 1,
+                            "action": "llm_response",
+                            "name": f"对比推理 {side.upper()} · {m.get('model') or fallback_m}",
+                            "source": "llm",
+                            "input": rendered[:300],
+                            "output": str(m.get("text") or "")[:400],
+                            "start_ms": 0,
+                            "duration_ms": max(1, int(m.get("latency_ms") or 0)),
+                            "meta": f"TTFT {int(m.get('ttft_ms') or 0)}ms · {int(m.get('prompt_tokens') or 0) + int(m.get('completion_tokens') or 0)} tok",
+                        }
+                    ],
+                },
             )
     yield _sse("done", {"prompt_id": prompt_id})

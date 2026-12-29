@@ -886,6 +886,7 @@ async def generate_dataset_cases(
             completion_tokens=c_tok,
             status="ok",
             query_preview=(clean_topic or "知识库样本生成")[:200],
+            response_preview=raw[:600],
         )
     return {"cases": cases, "mode": "live", "sources_used": source_names}
 
@@ -1246,6 +1247,7 @@ async def _run_live_eval_case(
             latency_ms=lat_a + lat_b,
             status="ok",
             query_preview=question[:200],
+            response_preview=(out_b or out_a or "")[:600],
             cost_usd_micros=cost_micros,
         )
 

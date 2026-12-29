@@ -27,6 +27,8 @@ EVAL_CANCEL_KEY_PREFIX = "eval:cancel:"
 JOBS_EVENTS_CHANNEL = "jobs:events"
 JOB_CANCEL_KEY_PREFIX = "job:cancel:"
 WORKER_NODE_PREFIX = "worker:node:"
+API_KEY_RATELIMIT_PREFIX = "ratelimit:apikey:"
+TELEMETRY_EVENTS_CHANNEL = "telemetry:events"
 
 
 class InMemoryRedis:
@@ -83,6 +85,15 @@ class InMemoryRedis:
             return False
         self._data[key] = (self._data[key][0], time.time() + ttl)
         return True
+
+    async def ttl(self, key: str) -> int:
+        self._purge_expired(key)
+        item = self._data.get(key)
+        if not item:
+            return -2
+        if item[1] is None:
+            return -1
+        return max(0, int(item[1] - time.time()))
 
     async def publish(self, channel: str, message: str) -> int:
         queues = list(self._subscribers.get(channel, []))
@@ -281,6 +292,9 @@ class RedisManager:
     async def publish_job_event(self, payload: dict[str, Any]) -> None:
         await self.publish_json(JOBS_EVENTS_CHANNEL, {"event": "job_update", "data": payload})
 
+    async def publish_telemetry_event(self, event: str, payload: dict[str, Any]) -> None:
+        await self.publish_json(TELEMETRY_EVENTS_CHANNEL, {"event": event, "data": payload})
+
     # ── Eval cancellation flags ───────────────────────────────────────────
 
     async def request_eval_cancel(self, run_id: str, ttl: int = 600) -> None:
@@ -313,6 +327,62 @@ class RedisManager:
         except Exception:
             # Fail open when Redis is temporarily unreachable
             return True
+
+    async def check_rate_limit_with_info(
+        self, key: str, max_requests: int, window_seconds: int = 60
+    ) -> dict[str, Any]:
+        limit = max(1, int(max_requests))
+        window = max(1, int(window_seconds))
+        now = time.time()
+        bucket = int(now // window)
+        reset_at = (bucket + 1) * window
+        retry_after = max(1, int(reset_at - now))
+        bucket_key = f"{key}:{bucket}"
+        try:
+            r = self.get_client()
+            count = int(await r.incr(bucket_key))
+            if count == 1:
+                await r.expire(bucket_key, window + 2)
+            allowed = count <= limit
+            remaining = max(0, limit - count)
+            return {
+                "allowed": allowed,
+                "limit": limit,
+                "used": count,
+                "remaining": remaining,
+                "reset_at": reset_at,
+                "retry_after": retry_after,
+            }
+        except Exception:
+            return {
+                "allowed": True,
+                "limit": limit,
+                "used": 0,
+                "remaining": limit,
+                "reset_at": reset_at,
+                "retry_after": retry_after,
+            }
+
+    async def get_rate_limit_usage(
+        self, key: str, max_requests: int, window_seconds: int = 60
+    ) -> dict[str, int]:
+        limit = max(1, int(max_requests))
+        window = max(1, int(window_seconds))
+        now = time.time()
+        bucket = int(now // window)
+        reset_at = (bucket + 1) * window
+        bucket_key = f"{key}:{bucket}"
+        try:
+            raw = await self.get_client().get(bucket_key)
+            used = int(raw) if raw is not None else 0
+        except Exception:
+            used = 0
+        return {
+            "limit": limit,
+            "used": max(0, used),
+            "remaining": max(0, limit - max(0, used)),
+            "reset_at": reset_at,
+        }
 
     # ── Pub/Sub ───────────────────────────────────────────────────────────
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # ── Common ────────────────────────────────────────────────────────────────
 
@@ -567,9 +567,85 @@ class WorkspaceSettingsUpdate(BaseModel):
 
 class ApiKeyCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    owner_type: Literal["workspace", "personal"] = "workspace"
     scopes: list[str] = Field(default_factory=lambda: ["chat:stream", "knowledge:read"])
-    rate_limit_rpm: int = Field(default=120, ge=1, le=6000)
+    rate_limit_rpm: int | None = Field(default=None, ge=1, le=6000)
+    monthly_token_quota: int | None = Field(default=None, ge=1_000, le=1_000_000_000)
     expires_at: str | None = None
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+    allowed_ips: list[str] = Field(default_factory=list)
+    allowed_kb_ids: list[str] = Field(default_factory=list)
+    allowed_models: list[str] = Field(default_factory=list)
+
+
+class ApiKeyUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    scopes: list[str] | None = None
+    rate_limit_rpm: int | None = Field(default=None, ge=1, le=6000)
+    monthly_token_quota: int | None = Field(default=None, ge=1_000, le=1_000_000_000)
+    clear_monthly_token_quota: bool = False
+    expires_at: str | None = None
+    expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+    clear_expires_at: bool = False
+    allowed_ips: list[str] | None = None
+    allowed_kb_ids: list[str] | None = None
+    allowed_models: list[str] | None = None
+
+
+class ApiKeyToggleRequest(BaseModel):
+    enabled: bool
+
+
+class ApiKeyRotateRequest(BaseModel):
+    grace_period_hours: int = Field(default=0, ge=0, le=720)
+    new_name: str | None = Field(default=None, max_length=120)
+
+
+class ApiKeyBatchIdsRequest(BaseModel):
+    ids: list[str] = Field(..., min_length=1, max_length=100)
+
+
+class ApiKeyVerifyRequest(BaseModel):
+    raw_key: str = ""
+
+
+class OpenAIChatMessage(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    role: str = "user"
+    content: str | list[dict[str, Any]] | None = ""
+
+
+class OpenAIChatCompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    model: str = ""
+    messages: list[OpenAIChatMessage] = Field(default_factory=list)
+    stream: bool = False
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=1, le=128000)
+    kb_ids: list[str] | None = None
+    mode: Literal["rag", "agent", "direct"] = "rag"
+    include_sources: bool = False
+    stream_options: dict[str, Any] | None = None
+
+
+class TraceToEvalCaseRequest(BaseModel):
+    dataset_id: str | None = None
+    new_dataset_name: str = Field(default="", max_length=160)
+    category: str = Field(default="线上回归", max_length=80)
+    input: str = Field(default="", max_length=4000)
+    expected: str = Field(default="", max_length=4000)
+    context_hint: str = Field(default="", max_length=2000)
+    tags: list[str] = Field(default_factory=lambda: ["from-trace"])
+
+
+class AuditCleanupRequest(BaseModel):
+    target: Literal["traces", "audit_logs", "both"] = "traces"
+    older_than_days: int = Field(..., ge=7, le=3650)
+    status_filter: Literal["all", "error_only"] = "all"
 
 
 class EvalCaseSpecInput(BaseModel):

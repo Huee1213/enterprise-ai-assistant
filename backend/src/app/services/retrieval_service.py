@@ -78,6 +78,10 @@ async def get_allowed_kb_ids(
         )
         allowed = {kb.id for kb in all_kbs if kb.visibility == "public" or kb.id in member_kb_ids}
 
+    key_kb_allowlist = user.get("api_key_allowed_kb_ids")
+    if isinstance(key_kb_allowlist, list) and len(key_kb_allowlist) > 0:
+        allowed = allowed.intersection({str(kb_id) for kb_id in key_kb_allowlist if kb_id})
+
     if requested_kb_ids:
         return [kb_id for kb_id in requested_kb_ids if kb_id in allowed]
     return sorted(allowed)

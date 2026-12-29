@@ -141,7 +141,19 @@ async def playground_stream(
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await prompt_service.get_prompt(db, prompt_id)
+    from app.services import api_key_service, config_service
+
+    p = await prompt_service.get_prompt(db, prompt_id)
+    await api_key_service.check_api_key_token_quota(db, user.get("api_key_id"))
+    if user.get("api_key_id"):
+        cfg = await config_service.get_effective_config(db)
+        p_mc = p.get("model_config") if isinstance(p.get("model_config"), dict) else {}
+        model_name = (
+            body.model_override
+            or str(p_mc.get("model") or "")
+            or prompt_service.resolve_default_model(cfg)
+        )
+        api_key_service.ensure_api_key_model_allowed(user, model_name)
     gen = prompt_service.stream_prompt_playground(
         db,
         prompt_id=prompt_id,
@@ -165,7 +177,21 @@ async def compare_stream(
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await prompt_service.get_prompt(db, prompt_id)
+    from app.services import api_key_service, config_service
+
+    p = await prompt_service.get_prompt(db, prompt_id)
+    await api_key_service.check_api_key_token_quota(db, user.get("api_key_id"))
+    if user.get("api_key_id"):
+        cfg = await config_service.get_effective_config(db)
+        p_mc = p.get("model_config") if isinstance(p.get("model_config"), dict) else {}
+        m_a = (
+            body.model_a
+            or str(p_mc.get("model") or "")
+            or prompt_service.resolve_default_model(cfg)
+        )
+        m_b = body.model_b or prompt_service.resolve_compare_model_b(cfg, m_a)
+        api_key_service.ensure_api_key_model_allowed(user, m_a)
+        api_key_service.ensure_api_key_model_allowed(user, m_b)
     gen = prompt_service.stream_prompt_compare(
         db,
         prompt_id=prompt_id,

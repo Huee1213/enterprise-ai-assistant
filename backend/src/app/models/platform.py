@@ -130,16 +130,30 @@ class ApiKey(Base):
     )
     created_by_name: Mapped[str] = mapped_column(String(100), default="", nullable=False)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
+    description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    owner_type: Mapped[str] = mapped_column(
+        String(20), default="workspace", nullable=False, index=True
+    )
     key_prefix: Mapped[str] = mapped_column(String(40), nullable=False)
     key_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
     scopes: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     rate_limit_rpm: Mapped[int] = mapped_column(Integer, default=120, nullable=False)
+    monthly_token_quota: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    allowed_ips: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
+    allowed_kb_ids: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
+    allowed_models: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False, index=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_used_ip: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    request_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rotated_from_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, server_default=func.now()
     )
 
 

@@ -25,7 +25,7 @@ class AuditLog(Base):
     resource_id: Mapped[str] = mapped_column(String(100), default="", nullable=False)
     detail: Mapped[dict] = mapped_column(JSONBType, default=dict, nullable=False)
     ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False)
-    request_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    request_id: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now(), index=True
     )
@@ -40,6 +40,7 @@ class LlmUsageLog(Base):
     conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     prompt_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     api_key_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    request_id: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
     mode: Mapped[str] = mapped_column(String(20), default="agent", nullable=False)
     provider: Mapped[str] = mapped_column(String(40), default="", nullable=False)
     model: Mapped[str] = mapped_column(String(120), default="", nullable=False, index=True)
@@ -51,6 +52,7 @@ class LlmUsageLog(Base):
     tool_calls_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     cost_usd_micros: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     query_preview: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    response_preview: Mapped[str] = mapped_column(Text, default="", nullable=False)
     trace_detail: Mapped[dict] = mapped_column(JSONBType, default=dict, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="ok", nullable=False, index=True)
     error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)

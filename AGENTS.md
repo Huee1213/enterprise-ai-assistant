@@ -35,18 +35,20 @@ enterprise-ai-assistant/
 │   │   ├── 0003_prototype_parity.py
 │   │   ├── 0004_user_quota_columns.py
 │   │   ├── 0005_evals_enhancement.py
-│   │   └── 0006_jobs_enhancement.py
+│   │   ├── 0006_jobs_enhancement.py
+│   │   ├── 0007_api_keys_enhancement.py
+│   │   └── 0008_logs_trace_enhancement.py
 │   ├── Dockerfile & entrypoint.sh
 │   ├── src/app/
 │   │   ├── main.py               # FastAPI 应用工厂与 lifespan（自动种子化默认管理员与默认企业空间）
-│   │   ├── core/                 # config, database, redis, security, logging, exceptions, storage, permissions, telemetry
+│   │   ├── core/                 # config, database, redis, security, api_scopes, logging, exceptions, storage, permissions, telemetry
 │   │   ├── models/               # SQLAlchemy 2.0 ORM (user, knowledge, chat, config, audit, platform)
 │   │   ├── schemas/              # Pydantic v2 DTO
-│   │   ├── services/             # auth, user, knowledge, retrieval, embedding, config, mcp, memory, audit, artifact, prompt, platform, eval, job, workspace
+│   │   ├── services/             # auth, user, knowledge, retrieval, embedding, config, mcp, memory, audit, artifact, prompt, platform, api_key, eval, job, workspace
 │   │   ├── agent/                # llm_factory, checkpointer, mcp_client, tools, graph (StateGraph + HITL)
 │   │   ├── documents/            # parser (pymupdf4llm/docx/xlsx/csv/html/md/txt), chunker (jieba)
 │   │   ├── workers/              # broker (RedisStreamBroker / InMemoryBroker), tasks
-│   │   └── api/                  # deps.py + v1/{health,auth,workspaces,users,knowledge,chat,folders,artifacts,prompts,agents,agent_config,mcp,api_keys,jobs,evals,audit}.py
+│   │   └── api/                  # deps.py + v1/{health,auth,workspaces,users,knowledge,chat,folders,artifacts,prompts,agents,agent_config,mcp,api_keys,openai_compat,jobs,evals,audit}.py
 │   └── tests/                    # pytest-asyncio 测试套件（SQLite + InMemoryRedis + InMemoryBroker）
 ├── frontend/
 │   ├── .env.example              # VITE_API_PROXY_TARGET
@@ -62,6 +64,8 @@ enterprise-ai-assistant/
 │       ├── styles/index.css      # Tailwind CSS v4 语义 Token、动效、Markdown / CodeMirror / Tiptap 样式
 │       ├── components/
 │       │   ├── ui/               # shadcn-vue (Reka UI) 基础组件
+│       │   ├── api-keys/         # ApiKeyFormDialog, ApiKeyRotateDialog, ApiKeyDetailSheet
+│       │   ├── logs/             # TraceDetailSheet, AuditDetailSheet, TraceToEvalDialog, LogsCleanupDialog
 │       │   ├── charts/           # BaseEChart.vue (ECharts 6 单色系双主题封装)
 │       │   ├── chat/             # ChatInput.vue (模式切换 + KB 多选 + IME 防误发 + 停止按钮)
 │       │   ├── editors/          # CanvasTiptapEditor.vue (Tiptap v3), PromptCodeMirror.vue (CM6)
@@ -94,7 +98,7 @@ JWT_SECRET_KEY=dummy-check docker compose config --quiet
 
 ## 核心约定
 
-- **数据库迁移**：所有 Schema 变更必须通过 `backend/alembic/versions/` 管理（当前链条 `0001_initial_schema` → `0002_platform_prompts_evals` → `0003_prototype_parity` → `0004_user_quota_columns` → `0005_evals_enhancement` → `0006_jobs_enhancement`）；`core/database.py` 使用可移植类型 `JSONBType`、`TSVectorType`、`VectorType`，确保生产走 PostgreSQL 原生类型，测试走 SQLite。
+- **数据库迁移**：所有 Schema 变更必须通过 `backend/alembic/versions/` 管理（当前链条 `0001_initial_schema` → `0002_platform_prompts_evals` → `0003_prototype_parity` → `0004_user_quota_columns` → `0005_evals_enhancement` → `0006_jobs_enhancement` → `0007_api_keys_enhancement` → `0008_logs_trace_enhancement`）；`core/database.py` 使用可移植类型 `JSONBType`、`TSVectorType`、`VectorType`，确保生产走 PostgreSQL 原生类型，测试走 SQLite。
 - **动态维度 `pgvector` 安全**：拼接表达式索引与 `vector({D})` cast 前，必须校验 `1 <= int(dim) <= 4000`；`SET LOCAL hnsw.iterative_scan` 必须包在 savepoint (`db.begin_nested()`) 中。
 - **安全与密钥**：
   - 密码使用 `pwdlib[argon2]`（Argon2id）；API Key 明文仅签发时返回一次，数据库仅存 SHA-256 摘要（支持在受保护端点作为 Bearer Token 鉴权）。

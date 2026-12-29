@@ -245,6 +245,65 @@ vi.mock('@/queries/documents', () => ({
       reason: '',
     })),
   }),
+  useKnowledgeBasesQuery: () => ({
+    data: computed(() => []),
+    isLoading: computed(() => false),
+  }),
+}))
+
+vi.mock('@/queries/apiKeys', () => ({
+  useMyApiKeysQuery: () => ({
+    data: computed(() => ({
+      items: [
+        {
+          id: 'pk-1',
+          name: '个人调试密钥',
+          owner_type: 'personal',
+          key_prefix: 'sk-ent-p12345••••',
+          scopes: ['chat:stream'],
+          rate_limit_rpm: 30,
+          status: 'active',
+          effective_status: 'active',
+          created_by: 'Alice',
+          created_at: '2026-12-20T00:00:00Z',
+          requests_7d: 5,
+          tokens_7d: 1200,
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 50,
+      stats: {
+        total: 1,
+        active: 1,
+        expiring_soon: 0,
+        expired: 0,
+        disabled: 0,
+        revoked: 0,
+        workspace_count: 0,
+        personal_count: 1,
+        requests_7d: 5,
+        tokens_7d: 1200,
+      },
+    })),
+    isLoading: computed(() => false),
+  }),
+  useApiKeyScopesQuery: () => ({
+    data: computed(() => ({
+      scopes: [],
+      presets: [],
+      personal_allowed_scopes: ['chat:stream'],
+      personal_max_active_keys: 5,
+      personal_max_rpm: 60,
+      expiring_soon_days: 7,
+    })),
+    isLoading: computed(() => false),
+  }),
+  useApiKeyDetailQuery: () => ({
+    data: computed(() => null),
+    isLoading: computed(() => false),
+  }),
+  useInvalidateApiKeys: () => vi.fn().mockResolvedValue(undefined),
 }))
 
 vi.mock('@/queries/health', () => ({
@@ -437,5 +496,16 @@ describe('SettingsView', () => {
     await flushPromises()
 
     expect(revokeOtherSessions).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders personal API keys tab for employees', async () => {
+    seedUser('employee', [])
+    mockRouteQuery.value = { tab: 'api-keys' }
+    const wrapper = mount(SettingsView)
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('我的 API 密钥')
+    expect(wrapper.text()).toContain('个人调试密钥')
+    expect(wrapper.text()).toContain('1 / 5')
   })
 })

@@ -16,6 +16,7 @@ from app.api.v1 import (
     jobs,
     knowledge,
     mcp,
+    openai_compat,
     prompts,
     users,
     workspaces,
@@ -35,6 +36,7 @@ api_v1_router.include_router(agents.router)
 api_v1_router.include_router(agent_config.router)
 api_v1_router.include_router(mcp.router)
 api_v1_router.include_router(api_keys.router)
+api_v1_router.include_router(openai_compat.router)
 api_v1_router.include_router(jobs.router)
 api_v1_router.include_router(evals.router)
 api_v1_router.include_router(audit.router)

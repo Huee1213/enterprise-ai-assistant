@@ -36,6 +36,7 @@ from app.schemas import (
     TitleRequest,
 )
 from app.services import (
+    api_key_service,
     attachment_service,
     audit_service,
     config_service,
@@ -185,9 +186,11 @@ async def chat_stream(
     user_id = current_user["user_id"]
     username = current_user["username"]
     await user_service.check_user_token_quota(db, user_id, str(current_user.get("role") or "employee"))
+    await api_key_service.check_api_key_token_quota(db, current_user.get("api_key_id"))
     mode = "rag" if body.mode == "rag" else "agent"
     cfg = await config_service.get_effective_config(db)
     cfg = await _apply_workspace_policies(db, user_id, cfg)
+    api_key_service.ensure_api_key_model_allowed(current_user, str(cfg.get("llm_model") or ""))
     allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
         db, current_user, body.kb_ids or None, admin_bypass=False
     )
@@ -452,12 +455,20 @@ async def chat_stream(
                 status="error" if error_msg else ("interrupted" if summary.get("interrupted") else "ok"),
                 error_message=error_msg,
                 query_preview=effective_message[:280],
+                response_preview=(summary.get("answer") or "")[:600],
                 trace_detail={
                     "spans": summary.get("steps") or [],
                     "sources": [
-                        str(s.get("source") or "")
-                        for s in (summary.get("sources") or [])
+                        {
+                            "source": str(s.get("source") or ""),
+                            "kb_name": str(s.get("kb_name") or ""),
+                            "chunk_index": s.get("chunk_index", 0),
+                            "score": s.get("score", 0),
+                            "content": str(s.get("content") or "")[:220],
+                        }
                         if isinstance(s, dict)
+                        else {"source": str(s)}
+                        for s in (summary.get("sources") or [])
                     ],
                 },
             )
@@ -566,6 +577,7 @@ async def resume_chat_stream(
                 tool_calls_count=int(usage.get("tool_calls_count") or 0),
                 status="error" if error_msg else "ok",
                 error_message=error_msg,
+                response_preview=(summary.get("answer") or "")[:600],
                 trace_detail={"spans": summary.get("steps") or []},
             )
         yield _sse("saved_msg_ids", {"user_msg_id": None, "assistant_msg_id": assistant_msg_id})
@@ -586,9 +598,11 @@ async def chat_simple(
 ):
     user_id = current_user["user_id"]
     await user_service.check_user_token_quota(db, user_id, str(current_user.get("role") or "employee"))
+    await api_key_service.check_api_key_token_quota(db, current_user.get("api_key_id"))
     mode = "rag" if body.mode == "rag" else "agent"
     cfg = await config_service.get_effective_config(db)
     cfg = await _apply_workspace_policies(db, user_id, cfg)
+    api_key_service.ensure_api_key_model_allowed(current_user, str(cfg.get("llm_model") or ""))
     allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
         db, current_user, body.kb_ids or None, admin_bypass=False
     )
@@ -718,6 +732,7 @@ async def chat_simple(
         tool_calls_count=int(usage.get("tool_calls_count") or 0),
         status="ok",
         query_preview=effective_message[:280],
+        response_preview=(res.get("answer") or "")[:600],
         trace_detail={"spans": res.get("steps") or []},
     )
     return res

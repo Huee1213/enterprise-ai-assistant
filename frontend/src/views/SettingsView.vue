@@ -6,6 +6,7 @@ import {
   Bot,
   Building2,
   Cpu,
+  KeyRound,
   Shield,
   SlidersHorizontal,
   User as UserIcon,
@@ -16,13 +17,15 @@ import { useInvalidateWorkspaces, useWorkspacesQuery } from '@/queries/workspace
 import { useAuthStore } from '@/stores/auth'
 import AgentRuntimeTab from '@/components/settings/AgentRuntimeTab.vue'
 import ModelsEmbeddingTab from '@/components/settings/ModelsEmbeddingTab.vue'
+import PersonalApiKeysTab from '@/components/settings/PersonalApiKeysTab.vue'
 import PersonalSettingsTab from '@/components/settings/PersonalSettingsTab.vue'
 import RetrievalSettingsTab from '@/components/settings/RetrievalSettingsTab.vue'
 import SystemHealthAuditTab from '@/components/settings/SystemHealthAuditTab.vue'
 import WorkspaceGovernanceTab from '@/components/settings/WorkspaceGovernanceTab.vue'
 import { Badge } from '@/components/ui/badge'
 
-type SettingsTabKey = 'preferences' | 'workspace' | 'models' | 'retrieval' | 'agent' | 'system'
+type SettingsTabKey =
+  'preferences' | 'api-keys' | 'workspace' | 'models' | 'retrieval' | 'agent' | 'system'
 
 interface NavItem {
   key: SettingsTabKey
@@ -54,7 +57,10 @@ const navGroups = computed(() => {
   const groups: Array<{ title: string; items: NavItem[] }> = [
     {
       title: '个人与账号',
-      items: [{ key: 'preferences', label: '个人偏好与会话', icon: UserIcon }],
+      items: [
+        { key: 'preferences', label: '个人偏好与会话', icon: UserIcon },
+        { key: 'api-keys', label: '我的 API 密钥', icon: KeyRound },
+      ],
     },
   ]
   if (canManageSettings.value) {
@@ -268,6 +274,7 @@ onUnmounted(() => {
         <section class="min-w-0 lg:col-span-9">
           <Transition name="panel-fade" mode="out-in">
             <PersonalSettingsTab v-if="activeTab === 'preferences'" key="preferences" />
+            <PersonalApiKeysTab v-else-if="activeTab === 'api-keys'" key="api-keys" />
             <WorkspaceGovernanceTab
               v-else-if="activeTab === 'workspace' && canManageSettings"
               key="workspace"

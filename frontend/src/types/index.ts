@@ -488,6 +488,10 @@ export interface AuditLogItem {
   user_id?: string | null
   username: string
   action: string
+  action_label?: string
+  category?: string
+  category_label?: string
+  risk?: 'high' | 'medium' | 'low' | string
   resource_type: string
   resource_id: string
   detail: Record<string, unknown>
@@ -637,19 +641,203 @@ export interface AgentProfile {
   updated_at: string
 }
 
-export interface ApiKeyItem {
+export interface ApiScopeMeta {
+  key: string
+  group: string
+  group_label: string
+  label: string
+  description: string
+  risk: 'low' | 'medium' | 'high' | string
+  personal_allowed: boolean
+}
+
+export interface ApiKeyPreset {
+  key: string
+  label: string
+  description: string
+  scopes: string[]
+  recommended_rpm: number
+  personal_allowed: boolean
+}
+
+export interface ApiKeyScopesResponse {
+  scopes: ApiScopeMeta[]
+  presets: ApiKeyPreset[]
+  personal_allowed_scopes: string[]
+  personal_max_active_keys: number
+  personal_max_rpm: number
+  expiring_soon_days: number
+}
+
+export type ApiKeyEffectiveStatus = 'active' | 'expiring_soon' | 'expired' | 'disabled' | 'revoked'
+
+export interface ApiKeyKbRef {
   id: string
   name: string
+}
+
+export interface ApiKeyItem {
+  id: string
+  user_id?: string
+  name: string
+  description?: string
+  owner_type?: 'workspace' | 'personal' | string
   key_prefix: string
   scopes: string[]
   rate_limit_rpm: number
-  status: 'active' | 'revoked' | string
+  monthly_token_quota?: number | null
+  allowed_ips?: string[]
+  allowed_kb_ids?: string[]
+  allowed_kb_names?: ApiKeyKbRef[]
+  allowed_models?: string[]
+  status: 'active' | 'disabled' | 'revoked' | string
+  effective_status?: ApiKeyEffectiveStatus | string
+  days_until_expiry?: number | null
   created_by: string
   expires_at?: string | null
   last_used_at?: string | null
+  last_used_ip?: string
+  request_count?: number
+  rotated_from_id?: string | null
+  rotated_from_prefix?: string | null
   revoked_at?: string | null
   created_at: string
+  updated_at?: string
+  requests_7d?: number
+  tokens_7d?: number
+  errors_7d?: number
+  tokens_30d?: number
+  quota_percent?: number | null
   raw_key?: string
+}
+
+export interface ApiKeyStatsSummary {
+  total: number
+  active: number
+  expiring_soon: number
+  expired: number
+  disabled: number
+  revoked: number
+  workspace_count: number
+  personal_count: number
+  requests_7d: number
+  tokens_7d: number
+}
+
+export interface ApiKeysPageResponse {
+  items: ApiKeyItem[]
+  total: number
+  page: number
+  page_size: number
+  stats: ApiKeyStatsSummary
+}
+
+export interface ApiKeyDailyPoint {
+  date: string
+  full_date: string
+  requests: number
+  tokens: number
+  input_tokens: number
+  output_tokens: number
+  errors: number
+}
+
+export interface ApiKeyTraceBrief {
+  id: string
+  timestamp: string
+  mode: string
+  model: string
+  status: string
+  total_tokens: number
+  latency_ms: number
+  query_preview: string
+  error_message: string
+}
+
+export interface ApiKeyAuditBrief {
+  id: number
+  username: string
+  action: string
+  detail: Record<string, unknown>
+  ip_address: string
+  created_at: string
+}
+
+export interface ApiKeyDetailResponse {
+  key: ApiKeyItem
+  usage_summary: {
+    days: number
+    requests: number
+    tokens: number
+    input_tokens: number
+    output_tokens: number
+    errors: number
+    error_rate: number
+    avg_latency_ms: number
+    cost_usd: number
+  }
+  daily: ApiKeyDailyPoint[]
+  recent_traces: ApiKeyTraceBrief[]
+  audit_logs: ApiKeyAuditBrief[]
+}
+
+export interface ApiKeyRotateResponse {
+  new_key: ApiKeyItem
+  old_key: ApiKeyItem
+  grace_period_hours: number
+}
+
+export interface ApiKeyVerifyCheck {
+  name: string
+  status: 'ok' | 'warn' | 'error' | string
+  message: string
+}
+
+export interface ApiKeyVerifyResponse {
+  ok: boolean
+  checked_at: string
+  checks: ApiKeyVerifyCheck[]
+  rate_limit: {
+    limit: number
+    used: number
+    remaining: number
+    reset_at: number
+  }
+  quota: {
+    tokens_30d: number
+    monthly_token_quota: number | null
+    percent: number | null
+  }
+  effective_kb_count: number
+}
+
+export interface ApiKeyCreatePayload {
+  name: string
+  description?: string
+  owner_type?: 'workspace' | 'personal'
+  scopes: string[]
+  rate_limit_rpm?: number
+  monthly_token_quota?: number | null
+  expires_at?: string | null
+  expires_in_days?: number | null
+  allowed_ips?: string[]
+  allowed_kb_ids?: string[]
+  allowed_models?: string[]
+}
+
+export interface ApiKeyUpdatePayload {
+  name?: string
+  description?: string
+  scopes?: string[]
+  rate_limit_rpm?: number
+  monthly_token_quota?: number | null
+  clear_monthly_token_quota?: boolean
+  expires_at?: string | null
+  expires_in_days?: number | null
+  clear_expires_at?: boolean
+  allowed_ips?: string[]
+  allowed_kb_ids?: string[]
+  allowed_models?: string[]
 }
 
 export interface BackgroundJobItem {
@@ -977,12 +1165,26 @@ export interface UsageStatsResponse {
 }
 
 export interface TraceSpan {
+  step?: number
+  action?: string
   name: string
+  source?: string
+  server_name?: string
+  input?: string
+  output?: string
   startMs?: number
   durationMs?: number
   start_ms?: number
   duration_ms?: number
   meta?: string
+}
+
+export interface TraceSourceItem {
+  source: string
+  kb_name?: string
+  chunk_index?: number
+  score?: number
+  content?: string
 }
 
 export interface TraceItem {
@@ -992,21 +1194,130 @@ export interface TraceItem {
   username: string
   conversation_id?: string | null
   prompt_id?: string | null
+  api_key_id?: string | null
+  api_key_name?: string | null
+  api_key_prefix?: string | null
+  request_id?: string
   mode: string
+  provider?: string
   model: string
   status: 'ok' | 'interrupted' | 'error' | string
   prompt_tokens: number
   completion_tokens: number
   total_tokens: number
+  cost_usd?: number
   ttft_ms: number
   latency_ms: number
   tool_calls_count: number
+  span_count?: number
   query_preview: string
+  response_preview?: string
   error_message: string
+  spans?: TraceSpan[]
+  sources?: TraceSourceItem[]
   trace_detail: {
     spans?: TraceSpan[]
     [key: string]: unknown
   }
+}
+
+export interface TracesStatsSummary {
+  total: number
+  ok_count: number
+  error_count: number
+  interrupted_count: number
+  slow_count: number
+  api_key_count: number
+  success_rate: number
+  avg_latency_ms: number
+  p95_latency_ms: number
+  total_tokens: number
+  total_cost_usd: number
+}
+
+export interface TracesPageResponse {
+  total: number
+  page: number
+  page_size: number
+  items: TraceItem[]
+  stats: TracesStatsSummary
+}
+
+export interface TraceDetailResponse {
+  trace: TraceItem
+  prompt_name: string
+  conversation_title: string
+  related_traces: TraceItem[]
+  correlated_audits: AuditLogItem[]
+}
+
+export interface AuditStatsSummary {
+  total: number
+  high_risk: number
+  medium_risk: number
+  low_risk: number
+  unique_users: number
+  unique_ips: number
+  by_category: Record<string, number>
+}
+
+export interface AuditLogsPageResponse {
+  total: number
+  page: number
+  page_size: number
+  items: AuditLogItem[]
+  stats: AuditStatsSummary
+}
+
+export interface AuditLogDetailResponse {
+  log: AuditLogItem
+  correlated_audits: AuditLogItem[]
+  correlated_traces: TraceItem[]
+}
+
+export interface TelemetryMetaResponse {
+  models: string[]
+  modes: Array<{ key: string; label: string }>
+  audit_categories: Array<{ key: string; label: string }>
+  resource_types: string[]
+  slow_threshold_ms: number
+}
+
+export interface TelemetrySSEEvent {
+  event: 'connected' | 'trace_created' | 'audit_created' | 'heartbeat' | string
+  data: unknown
+}
+
+export interface TraceToEvalCasePayload {
+  dataset_id?: string | null
+  new_dataset_name?: string
+  category?: string
+  input?: string
+  expected?: string
+  context_hint?: string
+  tags?: string[]
+}
+
+export interface TraceToEvalCaseResponse {
+  dataset_id: string
+  dataset_name: string
+  case: EvalCaseSpec
+  case_count: number
+  created_dataset: boolean
+}
+
+export interface AuditCleanupPayload {
+  target: 'traces' | 'audit_logs' | 'both'
+  older_than_days: number
+  status_filter?: 'all' | 'error_only'
+}
+
+export interface AuditCleanupResponse {
+  target: string
+  older_than_days: number
+  cutoff: string
+  deleted_traces: number
+  deleted_audits: number
 }
 
 export interface WorkspaceItem {

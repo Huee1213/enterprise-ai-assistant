@@ -69,6 +69,10 @@ class RequestIdMiddleware(BaseHTTPMiddleware):
         try:
             response = await call_next(request)
             response.headers["X-Request-ID"] = req_id
+            rl_headers = getattr(request.state, "rate_limit_headers", None)
+            if isinstance(rl_headers, dict):
+                for hdr_k, hdr_v in rl_headers.items():
+                    response.headers.setdefault(str(hdr_k), str(hdr_v))
             return response
         finally:
             request_id_var.reset(token)
