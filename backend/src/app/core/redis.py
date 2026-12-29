@@ -22,6 +22,11 @@ WORKER_HEARTBEAT_KEY = "worker:heartbeat"
 CONFIG_INVALIDATED_CHANNEL = "config:invalidated"
 DOC_PROGRESS_CHANNEL_PREFIX = "doc:progress:"
 REINDEX_PROGRESS_CHANNEL = "embed:reindex:progress"
+EVAL_PROGRESS_CHANNEL_PREFIX = "eval:progress:"
+EVAL_CANCEL_KEY_PREFIX = "eval:cancel:"
+JOBS_EVENTS_CHANNEL = "jobs:events"
+JOB_CANCEL_KEY_PREFIX = "job:cancel:"
+WORKER_NODE_PREFIX = "worker:node:"
 
 
 class InMemoryRedis:
@@ -93,6 +98,14 @@ class InMemoryRedis:
     def unsubscribe_queue(self, channel: str, q: asyncio.Queue[str]) -> None:
         if q in self._subscribers.get(channel, []):
             self._subscribers[channel].remove(q)
+
+    async def scan_prefix(self, prefix: str) -> list[str]:
+        matched: list[str] = []
+        for k in list(self._data.keys()):
+            self._purge_expired(k)
+            if k in self._data and k.startswith(prefix):
+                matched.append(k)
+        return matched
 
     async def aclose(self) -> None:
         return None
@@ -192,6 +205,101 @@ class RedisManager:
             return json.loads(raw)
         except Exception:
             return None
+
+    async def set_worker_node_heartbeat(
+        self, node_id: str, info: dict[str, Any], ttl: int = 45
+    ) -> None:
+        payload = {"node_id": node_id, "ts": time.time(), **info}
+        try:
+            await self.get_client().setex(
+                f"{WORKER_NODE_PREFIX}{node_id}", ttl, json.dumps(payload, ensure_ascii=False)
+            )
+            await self.set_worker_heartbeat(payload, ttl=ttl)
+        except Exception as exc:
+            logger.warning("worker_node_heartbeat_failed", node_id=node_id, error=str(exc))
+
+    async def list_worker_nodes(self) -> list[dict[str, Any]]:
+        nodes: list[dict[str, Any]] = []
+        try:
+            client = self.get_client()
+            keys: list[str] = []
+            if isinstance(client, InMemoryRedis):
+                keys = await client.scan_prefix(WORKER_NODE_PREFIX)
+            else:
+                async for k in client.scan_iter(match=f"{WORKER_NODE_PREFIX}*"):
+                    keys.append(str(k))
+            for k in sorted(keys):
+                raw = await client.get(k)
+                if not raw:
+                    continue
+                try:
+                    data = json.loads(raw)
+                    if isinstance(data, dict):
+                        nodes.append(data)
+                except Exception:
+                    continue
+            if not nodes:
+                legacy = await self.get_worker_heartbeat()
+                if legacy and (time.time() - float(legacy.get("ts", 0))) < 60:
+                    nodes.append(
+                        {
+                            "node_id": legacy.get("node_id") or "worker-default",
+                            "service": legacy.get("service") or "taskiq-worker",
+                            "hostname": legacy.get("hostname") or "unknown",
+                            "pid": legacy.get("pid") or 0,
+                            "uptime_seconds": legacy.get("uptime_seconds") or 0,
+                            "active_tasks": legacy.get("active_tasks") or 0,
+                            "completed_tasks": legacy.get("completed_tasks") or 0,
+                            "failed_tasks": legacy.get("failed_tasks") or 0,
+                            "ts": legacy.get("ts", 0),
+                        }
+                    )
+        except Exception as exc:
+            logger.debug("list_worker_nodes_failed", error=str(exc))
+        return nodes
+
+    # ── Job cancellation & events ─────────────────────────────────────────
+
+    async def request_job_cancel(self, job_id: str, ttl: int = 600) -> None:
+        try:
+            await self.get_client().setex(f"{JOB_CANCEL_KEY_PREFIX}{job_id}", ttl, "1")
+        except Exception as exc:
+            logger.warning("job_cancel_flag_set_failed", job_id=job_id, error=str(exc))
+
+    async def is_job_cancelled(self, job_id: str) -> bool:
+        try:
+            return bool(await self.get_client().exists(f"{JOB_CANCEL_KEY_PREFIX}{job_id}"))
+        except Exception:
+            return False
+
+    async def clear_job_cancel(self, job_id: str) -> None:
+        try:
+            await self.get_client().delete(f"{JOB_CANCEL_KEY_PREFIX}{job_id}")
+        except Exception as exc:
+            logger.debug("job_cancel_flag_clear_failed", job_id=job_id, error=str(exc))
+
+    async def publish_job_event(self, payload: dict[str, Any]) -> None:
+        await self.publish_json(JOBS_EVENTS_CHANNEL, {"event": "job_update", "data": payload})
+
+    # ── Eval cancellation flags ───────────────────────────────────────────
+
+    async def request_eval_cancel(self, run_id: str, ttl: int = 600) -> None:
+        try:
+            await self.get_client().setex(f"{EVAL_CANCEL_KEY_PREFIX}{run_id}", ttl, "1")
+        except Exception as exc:
+            logger.warning("eval_cancel_flag_set_failed", run_id=run_id, error=str(exc))
+
+    async def is_eval_cancelled(self, run_id: str) -> bool:
+        try:
+            return bool(await self.get_client().exists(f"{EVAL_CANCEL_KEY_PREFIX}{run_id}"))
+        except Exception:
+            return False
+
+    async def clear_eval_cancel(self, run_id: str) -> None:
+        try:
+            await self.get_client().delete(f"{EVAL_CANCEL_KEY_PREFIX}{run_id}")
+        except Exception as exc:
+            logger.debug("eval_cancel_flag_clear_failed", run_id=run_id, error=str(exc))
 
     # ── Rate limiter ──────────────────────────────────────────────────────
 

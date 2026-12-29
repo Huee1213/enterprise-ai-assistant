@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -572,10 +572,65 @@ class ApiKeyCreate(BaseModel):
     expires_at: str | None = None
 
 
+class EvalCaseSpecInput(BaseModel):
+    id: str = ""
+    category: str = "通用"
+    input: str = ""
+    expected: str = ""
+    context_hint: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
 class EvalDatasetCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=160)
     description: str = ""
+    tags: list[str] = Field(default_factory=list)
+    default_kb_ids: list[str] = Field(default_factory=list)
     cases: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class EvalDatasetUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    description: str | None = None
+    tags: list[str] | None = None
+    default_kb_ids: list[str] | None = None
+    cases: list[dict[str, Any]] | None = None
+
+
+class EvalDatasetImportRequest(BaseModel):
+    format: Literal["csv", "jsonl", "json"] = "csv"
+    content: str = Field(..., min_length=1)
+    mode: Literal["append", "replace"] = "append"
+
+
+class EvalDatasetGenerateRequest(BaseModel):
+    topic: str = Field(default="", max_length=500)
+    kb_ids: list[str] = Field(default_factory=list)
+    count: int = Field(default=5, ge=1, le=20)
+    categories: list[str] = Field(default_factory=list)
+
+
+class EvalSideConfigInput(BaseModel):
+    target_type: Literal["prompt", "agent", "custom"] = "custom"
+    prompt_id: str | None = None
+    prompt_version: int | None = None
+    agent_id: str | None = None
+    system_prompt: str = ""
+    model: str = ""
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    kb_ids: list[str] = Field(default_factory=list)
+    retrieval_mode: Literal["none", "hybrid", "vector", "keyword"] = "none"
+    top_k: int = Field(default=5, ge=1, le=20)
+    use_rerank: bool = True
+
+
+class EvalJudgeConfigInput(BaseModel):
+    model: str = ""
+    pass_threshold: int = Field(default=80, ge=0, le=100)
+    max_cases: int = Field(default=50, ge=1, le=100)
+    concurrency: int = Field(default=3, ge=1, le=5)
+    custom_rubric: str = ""
+    swap_positions: bool = True
 
 
 class EvalRunCreate(BaseModel):
@@ -586,4 +641,42 @@ class EvalRunCreate(BaseModel):
     candidate_label: str = "Candidate"
     baseline_prompt_id: str | None = None
     candidate_prompt_id: str | None = None
+    baseline_config: EvalSideConfigInput | None = None
+    candidate_config: EvalSideConfigInput | None = None
+    judge_config: EvalJudgeConfigInput | None = None
+    allow_simulated: bool = False
+
+
+class EvalRunRerunRequest(BaseModel):
+    mode: Literal["clone", "retry_failed"] = "clone"
+    name: str | None = None
+
+
+class EvalCaseReviewRequest(BaseModel):
+    score_a: int | None = Field(default=None, ge=0, le=100)
+    score_b: int | None = Field(default=None, ge=0, le=100)
+    winner: Literal["baseline", "candidate", "tie"] | None = None
+    note: str = Field(default="", max_length=1000)
+    clear: bool = False
+
+
+# ── Background Jobs (Batches) ─────────────────────────────────────────────
+
+
+class JobBatchRetryRequest(BaseModel):
+    job_ids: list[str] = Field(default_factory=list)
+    retry_all_failed: bool = False
+
+
+class JobCleanupRequest(BaseModel):
+    statuses: list[Literal["completed", "failed", "cancelled"]] = Field(
+        default_factory=lambda: ["completed", "failed", "cancelled"]
+    )
+    older_than_days: int = Field(default=0, ge=0, le=3650)
+    job_ids: list[str] = Field(default_factory=list)
+
+
+class JobCancelRequest(BaseModel):
+    force: bool = False
+
 

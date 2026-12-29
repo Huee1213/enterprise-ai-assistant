@@ -34,6 +34,10 @@ const props = withDefaults(defineProps<Props>(), {
   height: '260px',
 })
 
+const emit = defineEmits<{
+  'chart-click': [params: unknown]
+}>()
+
 const theme = useThemeStore()
 const chartTheme = computed(() => (theme.isDark ? 'dark' : undefined))
 const themedOption = computed<EChartsCoreOption>(() => ({
@@ -48,10 +52,20 @@ const themedOption = computed<EChartsCoreOption>(() => ({
   },
   ...props.option,
 }))
+
+function handleChartClick(params: unknown) {
+  emit('chart-click', params)
+}
 </script>
 
 <template>
   <div class="w-full" :style="{ height: props.height }">
-    <VChart :option="themedOption" :theme="chartTheme" autoresize class="h-full w-full" />
+    <VChart
+      :option="themedOption"
+      :theme="chartTheme"
+      autoresize
+      class="h-full w-full"
+      @click="handleChartClick"
+    />
   </div>
 </template>

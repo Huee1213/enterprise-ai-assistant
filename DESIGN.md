@@ -102,7 +102,7 @@
 
 - **系统设置（`SettingsView`）**：`mx-auto max-w-5xl px-6 py-6 sm:px-10 space-y-6`（桌面端 `lg:grid-cols-12` 左 3 列粘性分组导航 + 右 9 列内容区，移动端横向胶囊导航；按权限与视角分层展示）
 - **提示词中心（`PromptsHubView`）**：`mx-auto max-w-5xl px-6 py-8 sm:px-10 space-y-8`
-- **控制台列表与分析页**（`AgentBuilder`、`Documents`、`AdminMcp`、`UsageAnalytics`、`LogsTrace`、`ApiKeys`、`Batches`、`AdminUsers`、`Evaluations`）：`mx-auto max-w-6xl px-6 py-6 sm:px-10 space-y-6`
+- **控制台列表与分析页**（`AgentBuilder`、`Documents`、`AdminMcp`、`UsageAnalytics`、`LogsTrace`、`ApiKeys`、`Batches`、`AdminUsers`、`Evaluations`）：`mx-auto max-w-6xl px-6 py-6 sm:px-10 space-y-6`；其中 `Batches` 支持顶部可点击联动 KPI 卡片、可折叠 Worker 节点与队列诊断面板、多选批量操作栏与增强日志终端 Drawer（关键字/错误筛选、复制与 `.log` 导出）。
 - **智能问答与画布（`ChatView`）**：无外边距全幅分栏（`SplitterGroup`），子工具栏 `h-10`，左聊天栏默认 `46%`（`min-size: 30`）、内文居中 `max-w-2xl`；右画布默认 `54%`（`min-size: 35`）、纸张卡片 `max-w-[740px] min-h-[600px] px-8 py-8`。`<SplitterGroup>` 须绑定 `:key="canvasOpen ? (canvasExpanded ? 'max' : 'split') : 'chat'"` 以确保打开时分栏比例立即生效。
 - **Prompt Studio（`PromptStudioView`）**：全幅 `lg:grid-cols-12` 6/6 左右均分（左侧 CodeMirror 编辑器与温度/变量卡片，右侧 SSE 运行/Compare 面板）。
 
@@ -151,7 +151,7 @@
   1. **Token 消耗趋势**：平滑折线（输入实线 + 微填充，输出虚线），Y 轴 `{value}M`。
   2. **模型用量分布**：空心环图（`radius: ['52%', '74%']`），隐藏饼面标签，图例置于底部。
   3. **TTFT 与 P95 总耗时**：柱线组合（TTFT 圆角柱 `borderRadius: [4,4,0,0]`，P95 平滑折线），Y 轴 `{value}ms`。
-  4. **五维能力雷达（评测中心）**：`radius: '64%'`，基线虚线 `#8C8C88`，候选实线 + 轻面积填充。
+  4. **五维能力雷达与回归趋势（评测中心）**：左侧五维雷达 `radius: '64%'`（基线虚线 `#8C8C88`，候选实线 + 轻面积填充）；右侧同评测集历史回归趋势平滑折线（支持点选切换历史报告，单次任务时自动切换为分分类均分对比圆角柱图）。
 
 ---
 

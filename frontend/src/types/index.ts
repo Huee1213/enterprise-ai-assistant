@@ -656,7 +656,7 @@ export interface BackgroundJobItem {
   id: string
   job_type: 'doc_ingest' | 'embedding_reindex' | 'eval_run' | string
   name: string
-  status: 'queued' | 'running' | 'completed' | 'failed' | string
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'cancelled' | string
   progress: number
   processed: number
   total: number
@@ -664,27 +664,154 @@ export interface BackgroundJobItem {
   triggered_by: string
   logs: string[]
   error_message: string
+  retry_count?: number
+  cancel_requested?: boolean
+  metadata?: Record<string, unknown>
   duration_label: string
   started_at?: string | null
   finished_at?: string | null
   created_at: string
+  updated_at?: string
+}
+
+export interface JobsStatsSummary {
+  total: number
+  queued: number
+  running: number
+  active: number
+  completed: number
+  failed: number
+  cancelled: number
+  success_rate: number
+  avg_duration_seconds: number
+  by_type: Record<string, number>
+}
+
+export interface JobsPageResponse {
+  items: BackgroundJobItem[]
+  total: number
+  page: number
+  page_size: number
+  stats: JobsStatsSummary
+}
+
+export interface WorkerNodeInfo {
+  node_id: string
+  service: string
+  hostname: string
+  pid: number
+  started_at?: string
+  uptime_seconds: number
+  active_tasks: number
+  completed_tasks: number
+  failed_tasks: number
+  ts: number
+}
+
+export interface WorkerDiagnosticsResponse {
+  broker_mode: 'in_memory' | 'redis_streams' | string
+  worker_alive: boolean
+  nodes: WorkerNodeInfo[]
+  queued_count: number
+  running_count: number
+  stale_running_count: number
+  checked_at: string
+}
+
+export interface JobSSEEvent {
+  event: 'connected' | 'job_update' | 'heartbeat' | string
+  data: unknown
 }
 
 export interface EvalCaseSpec {
+  id?: string
   category: string
   input: string
   expected: string
+  context_hint?: string
+  tags?: string[]
 }
 
 export interface EvalDataset {
   id: string
   name: string
   description: string
+  tags?: string[]
+  default_kb_ids?: string[]
   case_count: number
   cases: EvalCaseSpec[]
+  run_count?: number
+  latest_run_at?: string | null
   created_by: string
   created_at: string
   updated_at: string
+}
+
+export interface EvalDatasetImportError {
+  line: number
+  reason: string
+}
+
+export interface EvalDatasetImportResult {
+  dataset: EvalDataset
+  imported_count: number
+  skipped_count: number
+  errors: EvalDatasetImportError[]
+}
+
+export interface EvalDatasetGenerateResult {
+  cases: EvalCaseSpec[]
+  mode: 'live' | 'simulated' | string
+  sources_used: string[]
+}
+
+export interface EvalDatasetTemplate {
+  name: string
+  description: string
+  tags: string[]
+  cases: EvalCaseSpec[]
+}
+
+export interface EvalSideConfig {
+  target_type: 'prompt' | 'agent' | 'custom' | string
+  prompt_id?: string | null
+  prompt_version?: number | null
+  prompt_name?: string
+  agent_id?: string | null
+  agent_name?: string
+  system_prompt?: string
+  model?: string
+  temperature?: number | null
+  kb_ids?: string[]
+  kb_names?: string[]
+  retrieval_mode?: 'none' | 'hybrid' | 'vector' | 'keyword' | string
+  top_k?: number
+  use_rerank?: boolean
+}
+
+export interface EvalJudgeConfig {
+  model?: string
+  pass_threshold?: number
+  max_cases?: number
+  concurrency?: number
+  custom_rubric?: string
+  swap_positions?: boolean
+}
+
+export interface EvalCaseSource {
+  source: string
+  score: number
+  match_type: string
+  snippet: string
+}
+
+export interface EvalHumanReview {
+  score_a: number
+  score_b: number
+  winner: 'baseline' | 'candidate' | 'tie' | string
+  note: string
+  reviewer: string
+  reviewed_at: string
 }
 
 export interface EvalMetricAxis {
@@ -698,13 +825,60 @@ export interface EvalCaseResult {
   category: string
   input: string
   expected: string
+  context_hint?: string
+  status?: 'completed' | 'failed' | string
+  error?: string
   output_a: string
   output_b: string
+  latency_a?: number
+  latency_b?: number
+  sources_a?: EvalCaseSource[]
+  sources_b?: EvalCaseSource[]
   score_a: number
   score_b: number
+  judge_score_a?: number
+  judge_score_b?: number
   groundedness_a?: number
   groundedness_b?: number
+  passed_a?: boolean
+  passed_b?: boolean
+  winner?: 'baseline' | 'candidate' | 'tie' | 'error' | string
+  swapped_position?: boolean
+  axes?: Record<string, number>
+  prompt_tokens?: number
+  completion_tokens?: number
+  est_cost_usd_micros?: number
   rationale: string
+  human_review?: EvalHumanReview | null
+}
+
+export interface EvalCategoryBreakdown {
+  category: string
+  count: number
+  valid_count: number
+  failed_count: number
+  avg_score_a: number
+  avg_score_b: number
+  wins_a: number
+  wins_b: number
+  ties: number
+}
+
+export interface EvalRunSummary {
+  total_cases?: number
+  valid_cases?: number
+  failed_cases?: number
+  wins_a?: number
+  wins_b?: number
+  ties?: number
+  passed_a?: number
+  passed_b?: number
+  reviewed_cases?: number
+  total_prompt_tokens?: number
+  total_completion_tokens?: number
+  est_cost_usd?: number
+  pass_threshold?: number
+  category_breakdown?: EvalCategoryBreakdown[]
 }
 
 export interface EvalRunItem {
@@ -714,16 +888,50 @@ export interface EvalRunItem {
   dataset_name: string
   baseline_label: string
   candidate_label: string
-  status: string
+  baseline_prompt_id?: string | null
+  candidate_prompt_id?: string | null
+  baseline_config?: EvalSideConfig
+  candidate_config?: EvalSideConfig
+  judge_config?: EvalJudgeConfig
+  execution_mode?: 'live' | 'simulated' | string
+  status: 'queued' | 'running' | 'completed' | 'partial_failed' | 'failed' | 'cancelled' | string
+  progress?: number
+  processed_cases?: number
+  total_cases?: number
   pass_rate_a: number
   pass_rate_b: number
+  avg_score_a?: number
+  avg_score_b?: number
   avg_latency_a: number
   avg_latency_b: number
   metrics: EvalMetricAxis[]
   cases: EvalCaseResult[]
+  summary?: EvalRunSummary
+  error_message?: string
   created_by: string
+  started_at?: string | null
   created_at: string
   finished_at?: string | null
+}
+
+export interface EvalProgressPayload {
+  run_id: string
+  status: string
+  execution_mode: string
+  progress: number
+  processed_cases: number
+  total_cases: number
+  pass_rate_a: number
+  pass_rate_b: number
+  avg_score_a: number
+  avg_score_b: number
+  error_message: string
+  done: boolean
+}
+
+export interface EvalSSEEvent {
+  event: 'progress' | 'done' | string
+  data: EvalProgressPayload
 }
 
 export interface UsageDailyPoint {

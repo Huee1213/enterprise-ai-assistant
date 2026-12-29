@@ -32,14 +32,17 @@ enterprise-ai-assistant/
 │   ├── alembic.ini & alembic/versions/
 │   │   ├── 0001_initial_schema.py
 │   │   ├── 0002_platform_prompts_evals.py
-│   │   └── 0003_prototype_parity.py
+│   │   ├── 0003_prototype_parity.py
+│   │   ├── 0004_user_quota_columns.py
+│   │   ├── 0005_evals_enhancement.py
+│   │   └── 0006_jobs_enhancement.py
 │   ├── Dockerfile & entrypoint.sh
 │   ├── src/app/
 │   │   ├── main.py               # FastAPI 应用工厂与 lifespan（自动种子化默认管理员与默认企业空间）
 │   │   ├── core/                 # config, database, redis, security, logging, exceptions, storage, permissions, telemetry
 │   │   ├── models/               # SQLAlchemy 2.0 ORM (user, knowledge, chat, config, audit, platform)
 │   │   ├── schemas/              # Pydantic v2 DTO
-│   │   ├── services/             # auth, user, knowledge, retrieval, embedding, config, mcp, memory, audit, artifact, prompt, platform, workspace
+│   │   ├── services/             # auth, user, knowledge, retrieval, embedding, config, mcp, memory, audit, artifact, prompt, platform, eval, job, workspace
 │   │   ├── agent/                # llm_factory, checkpointer, mcp_client, tools, graph (StateGraph + HITL)
 │   │   ├── documents/            # parser (pymupdf4llm/docx/xlsx/csv/html/md/txt), chunker (jieba)
 │   │   ├── workers/              # broker (RedisStreamBroker / InMemoryBroker), tasks
@@ -91,7 +94,7 @@ JWT_SECRET_KEY=dummy-check docker compose config --quiet
 
 ## 核心约定
 
-- **数据库迁移**：所有 Schema 变更必须通过 `backend/alembic/versions/` 管理（当前链条 `0001_initial_schema` → `0002_platform_prompts_evals` → `0003_prototype_parity`）；`core/database.py` 使用可移植类型 `JSONBType`、`TSVectorType`、`VectorType`，确保生产走 PostgreSQL 原生类型，测试走 SQLite。
+- **数据库迁移**：所有 Schema 变更必须通过 `backend/alembic/versions/` 管理（当前链条 `0001_initial_schema` → `0002_platform_prompts_evals` → `0003_prototype_parity` → `0004_user_quota_columns` → `0005_evals_enhancement` → `0006_jobs_enhancement`）；`core/database.py` 使用可移植类型 `JSONBType`、`TSVectorType`、`VectorType`，确保生产走 PostgreSQL 原生类型，测试走 SQLite。
 - **动态维度 `pgvector` 安全**：拼接表达式索引与 `vector({D})` cast 前，必须校验 `1 <= int(dim) <= 4000`；`SET LOCAL hnsw.iterative_scan` 必须包在 savepoint (`db.begin_nested()`) 中。
 - **安全与密钥**：
   - 密码使用 `pwdlib[argon2]`（Argon2id）；API Key 明文仅签发时返回一次，数据库仅存 SHA-256 摘要（支持在受保护端点作为 Bearer Token 鉴权）。
