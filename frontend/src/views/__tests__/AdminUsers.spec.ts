@@ -379,4 +379,106 @@ describe('AdminUsers', () => {
     expect(updateUser).toHaveBeenCalled()
     expect(fetchMeSpy).toHaveBeenCalledTimes(1)
   })
+
+  it('supports interactive KPI cards for online, admins, tokens sort, quota warning badge, and total reset', async () => {
+    const wrapper = mount(AdminUsers)
+    await flushPromises()
+
+    // Online card filters out offline 张三 and toggles back
+    const onlineCard = wrapper.find('[data-testid="kpi-card-online"]')
+    await onlineCard.trigger('click')
+    await flushPromises()
+    expect(onlineCard.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.text()).toContain('系统管理员')
+    expect(wrapper.text()).toContain('林知夏')
+    expect(wrapper.text()).not.toContain('张三')
+
+    await onlineCard.trigger('click')
+    await flushPromises()
+    expect(onlineCard.attributes('aria-pressed')).toBe('false')
+    expect(wrapper.text()).toContain('张三')
+
+    // Admins card keeps super_admin and admin, excludes employee, toggles back
+    const adminsCard = wrapper.find('[data-testid="kpi-card-admins"]')
+    await adminsCard.trigger('click')
+    await flushPromises()
+    expect(adminsCard.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.text()).toContain('系统管理员')
+    expect(wrapper.text()).toContain('林知夏')
+    expect(wrapper.text()).not.toContain('张三')
+
+    await adminsCard.trigger('click')
+    await flushPromises()
+    expect(adminsCard.attributes('aria-pressed')).toBe('false')
+    expect(wrapper.text()).toContain('张三')
+
+    // Tokens card sorts rows descending by tokens_30d
+    const tokensCard = wrapper.find('[data-testid="kpi-card-tokens"]')
+    await tokensCard.trigger('click')
+    await flushPromises()
+    expect(tokensCard.attributes('aria-pressed')).toBe('true')
+    const sortedRows = wrapper.findAll('tbody tr')
+    expect(sortedRows[0]!.text()).toContain('林知夏')
+    expect(sortedRows[1]!.text()).toContain('张三')
+    expect(sortedRows[2]!.text()).toContain('系统管理员')
+
+    // Quota warning/exceeded badge filters to warned/exceeded members
+    const warnBadge = wrapper.find('[data-testid="kpi-quota-warn-badge"]')
+    await warnBadge.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('林知夏')
+    expect(wrapper.text()).toContain('张三')
+    expect(wrapper.text()).not.toContain('系统管理员')
+
+    // Switch to RBAC tab and click total card to return to members tab and reset filters
+    const rbacTabBtn = wrapper.findAll('button').find((b) => b.text().includes('RBAC 角色与权限'))
+    expect(rbacTabBtn).toBeDefined()
+    await rbacTabBtn!.trigger('mousedown', { button: 0 })
+    await rbacTabBtn!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('内置权限模板')
+
+    const totalCard = wrapper.find('[data-testid="kpi-card-total"]')
+    await totalCard.trigger('click')
+    await flushPromises()
+    expect(totalCard.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.text()).toContain('系统管理员')
+    expect(wrapper.text()).toContain('林知夏')
+    expect(wrapper.text()).toContain('张三')
+  })
+
+  it('aligns all 8 table headers with their corresponding data columns', async () => {
+    const wrapper = mount(AdminUsers)
+    await flushPromises()
+
+    const headers = wrapper.findAll('thead th')
+    expect(headers).toHaveLength(8)
+    expect(headers[1]!.text().trim()).toBe('成员')
+    expect(headers[2]!.text().trim()).toBe('部门')
+    expect(headers[3]!.text().trim()).toBe('角色与权限')
+    expect(headers[4]!.text().trim()).toBe('状态')
+    expect(headers[5]!.text().trim()).toBe('30 日用量 / 配额')
+    expect(headers[6]!.text().trim()).toBe('最近活跃')
+    expect(headers[7]!.text().trim()).toBe('操作')
+
+    expect(headers[1]!.classes()).toContain('text-left')
+    expect(headers[5]!.classes()).toContain('text-left')
+    for (const idx of [0, 2, 3, 4, 6, 7]) {
+      expect(headers[idx]!.classes()).toContain('text-center')
+    }
+
+    const firstRowCells = wrapper.findAll('tbody tr')[0]!.findAll('td')
+    expect(firstRowCells).toHaveLength(8)
+    for (const idx of [0, 2, 3, 4, 6, 7]) {
+      expect(firstRowCells[idx]!.classes()).toContain('text-center')
+    }
+    expect(firstRowCells[3]!.find('div').classes()).toContain('justify-center')
+    expect(firstRowCells[4]!.find('div').classes()).toContain('justify-center')
+    expect(firstRowCells[7]!.find('div').classes()).toContain('justify-center')
+
+    const usageBlock = firstRowCells[5]!.find('[data-testid="usage-quota-block"]')
+    expect(usageBlock.exists()).toBe(true)
+    expect(usageBlock.classes()).toContain('w-full')
+    expect(usageBlock.classes()).not.toContain('ml-auto')
+  })
 })

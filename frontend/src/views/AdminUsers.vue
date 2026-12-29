@@ -184,10 +184,112 @@ const kpi = computed(() => {
   }
 })
 
+type KpiCardKey = 'total' | 'online' | 'admins' | 'tokens'
+
+const isTotalCardActive = computed(
+  () => mainTab.value === 'members' && !hasActiveFilters.value && sortBy.value === 'last_active',
+)
+const isOnlineCardActive = computed(
+  () => mainTab.value === 'members' && statusFilter.value === 'online',
+)
+const isAdminsCardActive = computed(
+  () => mainTab.value === 'members' && roleFilter.value === 'all_admins',
+)
+const isTokensCardActive = computed(
+  () =>
+    mainTab.value === 'members' &&
+    (statusFilter.value === 'quota_warn' || sortBy.value === 'tokens_desc'),
+)
+
+function kpiCardClass(active: boolean): string {
+  return active
+    ? 'border-foreground/40 bg-surface-subtle shadow-xs ring-1 ring-foreground/10'
+    : 'border-border bg-card hover:border-foreground/25 hover:bg-surface-subtle/60'
+}
+
+function selectKpiCard(card: KpiCardKey) {
+  if (card === 'total') {
+    mainTab.value = 'members'
+    resetFilters()
+    return
+  }
+  if (card === 'online') {
+    if (
+      mainTab.value === 'members' &&
+      statusFilter.value === 'online' &&
+      roleFilter.value === 'all' &&
+      deptFilter.value === 'all' &&
+      !q.value.trim()
+    ) {
+      statusFilter.value = 'all'
+    } else {
+      mainTab.value = 'members'
+      q.value = ''
+      roleFilter.value = 'all'
+      deptFilter.value = 'all'
+      statusFilter.value = 'online'
+    }
+    return
+  }
+  if (card === 'admins') {
+    if (
+      mainTab.value === 'members' &&
+      roleFilter.value === 'all_admins' &&
+      statusFilter.value === 'all' &&
+      deptFilter.value === 'all' &&
+      !q.value.trim()
+    ) {
+      roleFilter.value = 'all'
+    } else {
+      mainTab.value = 'members'
+      q.value = ''
+      statusFilter.value = 'all'
+      deptFilter.value = 'all'
+      roleFilter.value = 'all_admins'
+    }
+    return
+  }
+  if (
+    mainTab.value === 'members' &&
+    sortBy.value === 'tokens_desc' &&
+    statusFilter.value !== 'quota_warn' &&
+    roleFilter.value === 'all' &&
+    deptFilter.value === 'all' &&
+    !q.value.trim()
+  ) {
+    sortBy.value = 'last_active'
+  } else {
+    mainTab.value = 'members'
+    q.value = ''
+    roleFilter.value = 'all'
+    deptFilter.value = 'all'
+    statusFilter.value = 'all'
+    sortBy.value = 'tokens_desc'
+  }
+}
+
+function toggleQuotaWarnFromCard() {
+  if (mainTab.value === 'members' && statusFilter.value === 'quota_warn') {
+    statusFilter.value = 'all'
+    sortBy.value = 'last_active'
+  } else {
+    mainTab.value = 'members'
+    q.value = ''
+    roleFilter.value = 'all'
+    deptFilter.value = 'all'
+    statusFilter.value = 'quota_warn'
+    sortBy.value = 'tokens_desc'
+  }
+}
+
 const filtered = computed(() => {
   const kw = q.value.trim().toLowerCase()
   const list = users.value.filter((u) => {
-    if (roleFilter.value !== 'all' && u.role !== roleFilter.value) return false
+    if (roleFilter.value === 'all_admins') {
+      if (u.role !== 'super_admin' && u.role !== 'admin') return false
+    } else if (roleFilter.value !== 'all' && u.role !== roleFilter.value) {
+      return false
+    }
     if (deptFilter.value !== 'all' && (u.department || '默认部门') !== deptFilter.value) {
       return false
     }
@@ -526,63 +628,182 @@ function nextPage() {
 
       <!-- KPI Overview Cards -->
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <div class="rounded-2xl border border-border bg-card p-4">
+        <button
+          type="button"
+          data-testid="kpi-card-total"
+          :aria-pressed="isTotalCardActive"
+          title="点击查看全部成员并重置筛选"
+          class="group cursor-pointer rounded-2xl border p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none active:scale-[0.99]"
+          :class="kpiCardClass(isTotalCardActive)"
+          @click="selectKpiCard('total')"
+        >
           <div class="flex items-center justify-between text-xs text-muted-foreground">
-            <span>成员总数</span>
+            <span
+              class="transition-colors group-hover:text-foreground"
+              :class="isTotalCardActive ? 'font-medium text-foreground' : ''"
+            >
+              成员总数
+            </span>
             <Users class="size-3.5" />
           </div>
           <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums">{{ kpi.total }}</p>
-          <p class="mt-1 text-[11.5px] text-muted-foreground tabular-nums">
-            正常 {{ kpi.active }} · 已停用 {{ kpi.disabled }}
-          </p>
-        </div>
+          <div class="mt-1 flex items-center justify-between gap-2 text-[11.5px]">
+            <span class="truncate text-muted-foreground tabular-nums">
+              正常 {{ kpi.active }} · 已停用 {{ kpi.disabled }}
+            </span>
+            <span
+              v-if="!isTotalCardActive"
+              class="shrink-0 text-[10.5px] text-muted-foreground/80 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+            >
+              查看全部
+            </span>
+          </div>
+        </button>
 
-        <div class="rounded-2xl border border-border bg-card p-4">
+        <button
+          type="button"
+          data-testid="kpi-card-online"
+          :aria-pressed="isOnlineCardActive"
+          title="点击筛选当前在线成员"
+          class="group cursor-pointer rounded-2xl border p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none active:scale-[0.99]"
+          :class="kpiCardClass(isOnlineCardActive)"
+          @click="selectKpiCard('online')"
+        >
           <div class="flex items-center justify-between text-xs text-muted-foreground">
-            <span>当前在线</span>
+            <span
+              class="transition-colors group-hover:text-foreground"
+              :class="isOnlineCardActive ? 'font-medium text-foreground' : ''"
+            >
+              当前在线
+            </span>
             <span class="size-2 rounded-full bg-emerald-500" />
           </div>
           <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums">{{ kpi.online }}</p>
-          <p class="mt-1 text-[11.5px] text-muted-foreground tabular-nums">
-            实时在线率 {{ kpi.onlinePct }}%
-          </p>
-        </div>
+          <div class="mt-1 flex items-center justify-between gap-2 text-[11.5px]">
+            <span class="truncate text-muted-foreground tabular-nums">
+              实时在线率 {{ kpi.onlinePct }}%
+            </span>
+            <span
+              v-if="isOnlineCardActive"
+              class="shrink-0 rounded-full bg-foreground/10 px-1.5 py-0 text-[10px] font-medium text-foreground"
+            >
+              已筛选
+            </span>
+            <span
+              v-else
+              class="shrink-0 text-[10.5px] text-muted-foreground/80 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+            >
+              仅看在线
+            </span>
+          </div>
+        </button>
 
-        <div class="rounded-2xl border border-border bg-card p-4">
+        <button
+          type="button"
+          data-testid="kpi-card-admins"
+          :aria-pressed="isAdminsCardActive"
+          title="点击筛选全部管理员（超管与授权管理员）"
+          class="group cursor-pointer rounded-2xl border p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none active:scale-[0.99]"
+          :class="kpiCardClass(isAdminsCardActive)"
+          @click="selectKpiCard('admins')"
+        >
           <div class="flex items-center justify-between text-xs text-muted-foreground">
-            <span>管理员数量</span>
+            <span
+              class="transition-colors group-hover:text-foreground"
+              :class="isAdminsCardActive ? 'font-medium text-foreground' : ''"
+            >
+              管理员数量
+            </span>
             <Shield class="size-3.5" />
           </div>
           <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums">
             {{ kpi.superAdmins + kpi.admins }}
           </p>
-          <p class="mt-1 text-[11.5px] text-muted-foreground tabular-nums">
-            超管 {{ kpi.superAdmins }} · 授权管理员 {{ kpi.admins }}
-          </p>
-        </div>
+          <div class="mt-1 flex items-center justify-between gap-2 text-[11.5px]">
+            <span class="truncate text-muted-foreground tabular-nums">
+              超管 {{ kpi.superAdmins }} · 授权管理员 {{ kpi.admins }}
+            </span>
+            <span
+              v-if="isAdminsCardActive"
+              class="shrink-0 rounded-full bg-foreground/10 px-1.5 py-0 text-[10px] font-medium text-foreground"
+            >
+              已筛选
+            </span>
+            <span
+              v-else
+              class="shrink-0 text-[10.5px] text-muted-foreground/80 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+            >
+              筛选管理员
+            </span>
+          </div>
+        </button>
 
-        <div class="rounded-2xl border border-border bg-card p-4">
+        <div
+          role="button"
+          tabindex="0"
+          data-testid="kpi-card-tokens"
+          :aria-pressed="isTokensCardActive"
+          title="点击按 30 日用量降序排序"
+          class="group cursor-pointer rounded-2xl border p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none active:scale-[0.99]"
+          :class="kpiCardClass(isTokensCardActive)"
+          @click="selectKpiCard('tokens')"
+          @keydown.enter.prevent="selectKpiCard('tokens')"
+          @keydown.space.prevent="selectKpiCard('tokens')"
+        >
           <div class="flex items-center justify-between text-xs text-muted-foreground">
-            <span>30 日累计 Token</span>
+            <span
+              class="transition-colors group-hover:text-foreground"
+              :class="isTokensCardActive ? 'font-medium text-foreground' : ''"
+            >
+              30 日累计 Token
+            </span>
             <Gauge class="size-3.5" />
           </div>
           <p class="mt-2 text-2xl font-bold tracking-tight tabular-nums">
             {{ formatCompactNumber(kpi.totalTokens30d) }}
           </p>
-          <div class="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
-            <span class="tabular-nums">占空间配额 {{ kpi.wsPct }}%</span>
+          <div class="mt-1 flex items-center justify-between gap-2 text-[11.5px]">
+            <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-muted-foreground">
+              <span class="tabular-nums">占空间配额 {{ kpi.wsPct }}%</span>
+              <button
+                v-if="kpi.exceededCount > 0"
+                type="button"
+                data-testid="kpi-quota-warn-badge"
+                title="点击筛选配额预警/超额成员"
+                class="inline-flex cursor-pointer items-center gap-0.5 rounded-full bg-destructive/10 px-1.5 py-0 text-[10px] font-medium text-destructive tabular-nums transition-colors hover:bg-destructive/20"
+                @click.stop="toggleQuotaWarnFromCard"
+              >
+                <AlertTriangle class="size-2.5" />
+                超额 {{ kpi.exceededCount }}
+              </button>
+              <button
+                v-else-if="kpi.warnCount > 0"
+                type="button"
+                data-testid="kpi-quota-warn-badge"
+                title="点击筛选配额预警/超额成员"
+                class="cursor-pointer rounded-full bg-amber-500/15 px-1.5 py-0 text-[10px] font-medium text-amber-700 tabular-nums transition-colors hover:bg-amber-500/25 dark:text-amber-300"
+                @click.stop="toggleQuotaWarnFromCard"
+              >
+                预警 {{ kpi.warnCount }}
+              </button>
+            </div>
             <span
-              v-if="kpi.exceededCount > 0"
-              class="inline-flex items-center gap-0.5 rounded-full bg-destructive/10 px-1.5 py-0 text-[10px] font-medium text-destructive tabular-nums"
+              v-if="mainTab === 'members' && statusFilter === 'quota_warn'"
+              class="shrink-0 rounded-full bg-foreground/10 px-1.5 py-0 text-[10px] font-medium text-foreground"
             >
-              <AlertTriangle class="size-2.5" />
-              超额 {{ kpi.exceededCount }}
+              配额异常
             </span>
             <span
-              v-else-if="kpi.warnCount > 0"
-              class="rounded-full bg-amber-500/15 px-1.5 py-0 text-[10px] font-medium text-amber-700 tabular-nums dark:text-amber-300"
+              v-else-if="mainTab === 'members' && sortBy === 'tokens_desc'"
+              class="shrink-0 rounded-full bg-foreground/10 px-1.5 py-0 text-[10px] font-medium text-foreground"
             >
-              预警 {{ kpi.warnCount }}
+              用量排序
+            </span>
+            <span
+              v-else
+              class="shrink-0 text-[10.5px] text-muted-foreground/80 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+            >
+              按用量排序
             </span>
           </div>
         </div>
@@ -618,6 +839,7 @@ function nextPage() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="all">全部角色</SelectItem>
+                <SelectItem value="all_admins">全部管理员</SelectItem>
                 <SelectItem value="super_admin">超级管理员</SelectItem>
                 <SelectItem value="admin">管理员</SelectItem>
                 <SelectItem value="employee">普通成员</SelectItem>
@@ -768,12 +990,22 @@ function nextPage() {
 
           <!-- Members Table -->
           <div class="overflow-x-auto rounded-2xl border border-border bg-card">
-            <table class="w-full min-w-[920px] text-left text-[13px]">
+            <table class="w-full min-w-[1040px] table-fixed text-left text-[13px]">
+              <colgroup>
+                <col class="w-12" />
+                <col />
+                <col class="w-[124px]" />
+                <col class="w-[176px]" />
+                <col class="w-[120px]" />
+                <col class="w-52" />
+                <col class="w-28" />
+                <col class="w-[72px]" />
+              </colgroup>
               <thead
                 class="border-b border-border bg-surface-subtle text-[11.5px] font-medium whitespace-nowrap text-muted-foreground"
               >
                 <tr>
-                  <th class="w-11 px-4 py-3 align-middle">
+                  <th class="px-4 py-3 text-center align-middle">
                     <div class="flex items-center justify-center">
                       <Checkbox
                         :model-value="allPageSelected"
@@ -783,31 +1015,49 @@ function nextPage() {
                       />
                     </div>
                   </th>
-                  <th class="px-4 py-3 whitespace-nowrap">成员</th>
-                  <th class="px-4 py-3 whitespace-nowrap">部门</th>
-                  <th class="px-4 py-3 whitespace-nowrap">角色与权限</th>
-                  <th class="px-4 py-3 whitespace-nowrap">状态</th>
-                  <th class="w-52 px-4 py-3 text-right whitespace-nowrap">30 日用量 / 配额</th>
-                  <th class="px-4 py-3 text-right whitespace-nowrap">最近活跃 / 操作</th>
+                  <th class="px-4 py-3 text-left align-middle whitespace-nowrap">成员</th>
+                  <th class="px-4 py-3 text-center align-middle whitespace-nowrap">部门</th>
+                  <th class="px-4 py-3 text-center align-middle whitespace-nowrap">角色与权限</th>
+                  <th class="px-4 py-3 text-center align-middle whitespace-nowrap">状态</th>
+                  <th class="px-4 py-3 text-left align-middle whitespace-nowrap">
+                    30 日用量 / 配额
+                  </th>
+                  <th class="px-4 py-3 text-center align-middle whitespace-nowrap">最近活跃</th>
+                  <th class="px-4 py-3 text-center align-middle whitespace-nowrap">操作</th>
                 </tr>
               </thead>
               <tbody v-if="isInitialLoading" class="divide-y divide-border/70">
                 <tr v-for="i in 3" :key="i">
-                  <td class="px-4 py-3.5"><Skeleton class="mx-auto size-4 rounded" /></td>
-                  <td class="px-4 py-3.5">
+                  <td class="px-4 py-3.5 align-middle">
+                    <Skeleton class="mx-auto size-4 rounded" />
+                  </td>
+                  <td class="px-4 py-3.5 align-middle">
                     <div class="flex items-center gap-2.5">
-                      <Skeleton class="size-8 rounded-full" />
+                      <Skeleton class="size-8 shrink-0 rounded-full" />
                       <div class="space-y-1.5">
                         <Skeleton class="h-3.5 w-24" />
                         <Skeleton class="h-2.5 w-32" />
                       </div>
                     </div>
                   </td>
-                  <td class="px-4 py-3.5"><Skeleton class="h-3.5 w-16" /></td>
-                  <td class="px-4 py-3.5"><Skeleton class="h-5 w-16 rounded-full" /></td>
-                  <td class="px-4 py-3.5"><Skeleton class="h-5 w-12 rounded-full" /></td>
-                  <td class="px-4 py-3.5"><Skeleton class="ml-auto h-6 w-36 rounded" /></td>
-                  <td class="px-4 py-3.5"><Skeleton class="ml-auto h-4 w-20" /></td>
+                  <td class="px-4 py-3.5 align-middle">
+                    <Skeleton class="mx-auto h-3.5 w-16" />
+                  </td>
+                  <td class="px-4 py-3.5 align-middle">
+                    <Skeleton class="mx-auto h-5 w-16 rounded-full" />
+                  </td>
+                  <td class="px-4 py-3.5 align-middle">
+                    <Skeleton class="mx-auto h-5 w-12 rounded-full" />
+                  </td>
+                  <td class="px-4 py-3.5 align-middle">
+                    <Skeleton class="h-6 w-full rounded" />
+                  </td>
+                  <td class="px-4 py-3.5 align-middle">
+                    <Skeleton class="mx-auto h-3.5 w-14" />
+                  </td>
+                  <td class="px-4 py-3.5 align-middle">
+                    <Skeleton class="mx-auto size-6 rounded-md" />
+                  </td>
                 </tr>
               </tbody>
               <tbody v-else class="divide-y divide-border/70">
@@ -817,7 +1067,7 @@ function nextPage() {
                   class="cursor-pointer transition-colors duration-150 hover:bg-surface-subtle"
                   @click="openDetail(u, 'profile')"
                 >
-                  <td class="px-4 py-3 align-middle" @click.stop>
+                  <td class="px-4 py-3 text-center align-middle" @click.stop>
                     <div class="flex items-center justify-center">
                       <Checkbox
                         v-if="canSelectUser(u)"
@@ -863,13 +1113,15 @@ function nextPage() {
                   </td>
 
                   <td
-                    class="px-4 py-3 align-middle text-xs whitespace-nowrap text-muted-foreground"
+                    class="px-4 py-3 text-center align-middle text-xs whitespace-nowrap text-muted-foreground"
                   >
-                    {{ u.department || '默认部门' }}
+                    <span class="block truncate" :title="u.department || '默认部门'">
+                      {{ u.department || '默认部门' }}
+                    </span>
                   </td>
 
-                  <td class="px-4 py-3 align-middle whitespace-nowrap">
-                    <div class="flex flex-nowrap items-center gap-1.5">
+                  <td class="px-4 py-3 text-center align-middle whitespace-nowrap">
+                    <div class="flex flex-nowrap items-center justify-center gap-1.5">
                       <span
                         class="rounded-full px-2.5 py-0.5 text-[10.5px] whitespace-nowrap"
                         :class="roleBadgeClass(u.role)"
@@ -887,14 +1139,14 @@ function nextPage() {
                     </div>
                   </td>
 
-                  <td class="px-4 py-3 align-middle whitespace-nowrap" @click.stop>
-                    <div class="flex items-center gap-2">
+                  <td class="px-4 py-3 text-center align-middle whitespace-nowrap" @click.stop>
+                    <div class="flex items-center justify-center gap-2">
                       <span
                         class="rounded-full px-2 py-0.5 text-[10.5px] font-medium whitespace-nowrap transition-colors duration-200"
                         :class="
                           u.is_active !== false
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                            : 'bg-muted text-muted-foreground'
+                            ? 'bg-emerald-500/10 text-emerald-700 ring-1 ring-emerald-500/20 ring-inset dark:text-emerald-400'
+                            : 'bg-muted text-muted-foreground ring-1 ring-border/80 ring-inset'
                         "
                       >
                         {{ u.is_active !== false ? '正常' : '已停用' }}
@@ -908,7 +1160,7 @@ function nextPage() {
                   </td>
 
                   <td class="px-4 py-3 align-middle">
-                    <div class="ml-auto w-40 space-y-1">
+                    <div data-testid="usage-quota-block" class="w-full space-y-1">
                       <div class="flex items-center justify-between gap-1.5">
                         <span class="font-mono text-xs font-medium text-foreground tabular-nums">
                           {{ formatCompactNumber(u.tokens_30d ?? 0) }}
@@ -949,11 +1201,14 @@ function nextPage() {
                     </div>
                   </td>
 
-                  <td class="px-4 py-3 text-right align-middle whitespace-nowrap" @click.stop>
-                    <div class="inline-flex items-center gap-1.5">
-                      <span class="text-xs whitespace-nowrap text-muted-foreground">
-                        {{ formatRelativeTime(u.last_login_at || u.created_at) }}
-                      </span>
+                  <td
+                    class="px-4 py-3 text-center align-middle text-xs whitespace-nowrap text-muted-foreground tabular-nums"
+                  >
+                    {{ formatRelativeTime(u.last_login_at || u.created_at) }}
+                  </td>
+
+                  <td class="px-4 py-3 text-center align-middle whitespace-nowrap" @click.stop>
+                    <div class="flex items-center justify-center">
                       <DropdownMenu>
                         <DropdownMenuTrigger as-child>
                           <Button
@@ -1005,7 +1260,7 @@ function nextPage() {
                   </td>
                 </tr>
                 <tr v-if="!pagedUsers.length">
-                  <td colspan="7" class="py-12 text-center text-xs text-muted-foreground">
+                  <td colspan="8" class="py-12 text-center text-xs text-muted-foreground">
                     暂无匹配成员
                   </td>
                 </tr>
