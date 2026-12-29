@@ -6,6 +6,17 @@ export async function fetchWorkspaces(): Promise<WorkspacesPayload> {
   return data
 }
 
+export async function createWorkspace(payload: {
+  name: string
+  slug?: string
+  monthly_token_quota?: number
+  sso_conflict_enabled?: boolean
+  hitl_enforced?: boolean
+}): Promise<WorkspaceItem> {
+  const { data } = await apiClient.post<WorkspaceItem>('/workspaces', payload)
+  return data
+}
+
 export async function setActiveWorkspace(
   workspaceId: string,
 ): Promise<{ active_workspace_id: string; workspace: WorkspaceItem }> {
@@ -21,7 +32,12 @@ export async function updateWorkspaceSettings(
   payload: Partial<
     Pick<
       WorkspaceItem,
-      'monthly_token_quota' | 'sso_conflict_enabled' | 'fernet_mask_enabled' | 'hitl_enforced'
+      | 'name'
+      | 'is_default'
+      | 'monthly_token_quota'
+      | 'sso_conflict_enabled'
+      | 'fernet_mask_enabled'
+      | 'hitl_enforced'
     >
   >,
 ): Promise<WorkspaceItem> {
@@ -30,4 +46,8 @@ export async function updateWorkspaceSettings(
     payload,
   )
   return data
+}
+
+export async function deleteWorkspace(workspaceId: string): Promise<void> {
+  await apiClient.delete(`/workspaces/${workspaceId}`)
 }

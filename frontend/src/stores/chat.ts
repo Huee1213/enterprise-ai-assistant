@@ -273,6 +273,10 @@ export const useChatStore = defineStore('chat', () => {
     useAgentMode.value = !useAgentMode.value
   }
 
+  function setAgentMode(enabled: boolean) {
+    useAgentMode.value = enabled
+  }
+
   function toggleKbSelection(kbId: string) {
     if (selectedKbIds.value.includes(kbId)) {
       selectedKbIds.value = selectedKbIds.value.filter((id) => id !== kbId)
@@ -640,6 +644,7 @@ export const useChatStore = defineStore('chat', () => {
     stopStreaming,
     resendEdit,
     toggleAgentMode,
+    setAgentMode,
     toggleKbSelection,
     clearSelectedKbs,
     deleteMessages,

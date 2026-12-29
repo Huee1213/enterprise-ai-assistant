@@ -1,37 +1,26 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
+import type { ThemeMode } from '@/types'
+
+function detectSystemDark(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches
+  )
+}
 
 export const useThemeStore = defineStore('theme', () => {
-  const isDark = ref(false)
+  const mode = ref<ThemeMode>('system')
+  const systemPrefersDark = ref(false)
+  const isDark = computed(
+    () => mode.value === 'dark' || (mode.value === 'system' && systemPrefersDark.value),
+  )
 
-  function applyTheme() {
-    if (typeof document !== 'undefined') {
-      document.documentElement.classList.toggle('dark', isDark.value)
-    }
-    try {
-      localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
-    } catch {
-      // ignore storage errors
-    }
-  }
-
-  function init() {
-    try {
-      const stored = localStorage.getItem('theme')
-      const prefersDark =
-        typeof window !== 'undefined' &&
-        typeof window.matchMedia === 'function' &&
-        window.matchMedia('(prefers-color-scheme: dark)').matches
-      isDark.value = stored === 'dark' || (!stored && prefersDark)
-    } catch {
-      isDark.value = false
-    }
-    applyTheme()
-  }
-
+  let mediaListenerAttached = false
   let transitionTimer: ReturnType<typeof setTimeout> | null = null
 
-  function toggle() {
+  function triggerTransition() {
     if (typeof document !== 'undefined') {
       const root = document.documentElement
       root.classList.add('theme-transitioning')
@@ -41,10 +30,60 @@ export const useThemeStore = defineStore('theme', () => {
         transitionTimer = null
       }, 260)
     }
-    isDark.value = !isDark.value
   }
 
-  watch(isDark, applyTheme)
+  function applyTheme() {
+    if (typeof document !== 'undefined') {
+      document.documentElement.classList.toggle('dark', isDark.value)
+    }
+    try {
+      localStorage.setItem('theme', mode.value)
+    } catch {
+      // ignore storage errors
+    }
+  }
 
-  return { isDark, init, toggle }
+  function attachSystemListener() {
+    if (mediaListenerAttached || typeof window === 'undefined') return
+    if (typeof window.matchMedia !== 'function') return
+    const mq = window.matchMedia('(prefers-color-scheme: dark)')
+    systemPrefersDark.value = mq.matches
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', (ev) => {
+        systemPrefersDark.value = ev.matches
+      })
+      mediaListenerAttached = true
+    }
+  }
+
+  function init() {
+    attachSystemListener()
+    try {
+      const stored = localStorage.getItem('theme')
+      if (stored === 'light' || stored === 'dark' || stored === 'system') {
+        mode.value = stored
+      } else {
+        mode.value = 'system'
+      }
+    } catch {
+      mode.value = 'system'
+    }
+    systemPrefersDark.value = detectSystemDark()
+    applyTheme()
+  }
+
+  function setMode(next: ThemeMode) {
+    if (mode.value === next) return
+    triggerTransition()
+    mode.value = next
+  }
+
+  function toggle() {
+    triggerTransition()
+    mode.value = isDark.value ? 'light' : 'dark'
+  }
+
+  watch([mode, systemPrefersDark], applyTheme)
+
+  return { mode, isDark, init, setMode, toggle }
 })

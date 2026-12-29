@@ -392,6 +392,10 @@ export interface AgentConfigResponse {
   config: AgentConfigMap
   defaults: AgentConfigMap
   sections?: Record<string, string[]>
+  overridden_keys?: string[]
+  updated_at?: string | null
+  updated_by?: string | null
+  runtime_info?: RuntimeInfo
 }
 
 export interface EmbeddingStreamEvent {
@@ -816,8 +820,79 @@ export interface WorkspaceQuota {
   percent: number
 }
 
+export interface PersonalQuota {
+  used_tokens_30d: number
+  monthly_token_quota: number | null
+  quota_enforce: boolean
+  percent: number | null
+}
+
 export interface WorkspacesPayload {
   active_workspace_id: string
   items: WorkspaceItem[]
   quota: WorkspaceQuota
+  personal_quota?: PersonalQuota
+}
+
+export type ThemeMode = 'system' | 'light' | 'dark'
+export type SendShortcut = 'enter' | 'ctrl_enter'
+
+export interface UserPreferences {
+  theme_mode?: ThemeMode
+  default_chat_mode?: 'agent' | 'rag'
+  send_shortcut?: SendShortcut
+  auto_create_canvas?: boolean
+  active_workspace_id?: string
+  [key: string]: unknown
+}
+
+export interface UserSessionItem {
+  id: string
+  ip_address: string
+  user_agent: string
+  created_at: string
+  expires_at: string
+  is_revoked: boolean
+  is_current: boolean
+  status: 'active' | 'replaced' | 'revoked' | 'expired' | string
+}
+
+export interface RuntimeInfo {
+  app_version: string
+  environment: string
+  database_engine: string
+  redis_mode: string
+  taskiq_mode: string
+  storage_backend: string
+  max_upload_size_mb: number
+  max_avatar_size_mb: number
+  access_token_expire_minutes: number
+  refresh_token_expire_days: number
+  encryption_key_dedicated: boolean
+  fernet_encryption_active: boolean
+  searxng_url: string
+  hf_endpoint: string
+  otel_enabled: boolean
+  otel_service_name: string
+  langsmith_tracing: boolean
+}
+
+export interface LlmTestResult {
+  ok: boolean
+  provider: string
+  model: string
+  latency_ms: number
+  reply_preview: string
+  error: string
+}
+
+export interface ConfigAuditItem {
+  id: number
+  username: string
+  action: string
+  resource_type: string
+  resource_id: string
+  detail: Record<string, unknown>
+  ip_address: string
+  created_at: string
 }

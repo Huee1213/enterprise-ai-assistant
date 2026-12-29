@@ -32,6 +32,7 @@ from app.schemas import (
     UpdateAdminPermissionsRequest,
     UpdateProfileRequest,
     UserPublic,
+    UserSessionOut,
 )
 from app.services import audit_service, auth_service, user_service
 
@@ -95,7 +96,7 @@ async def logout(
     current_user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    await auth_service.logout(current_user["user_id"])
+    await auth_service.logout(current_user["user_id"], db=db)
     await audit_service.record_audit(
         db,
         action="auth.logout",
@@ -105,6 +106,61 @@ async def logout(
         request=request,
     )
     return {"status": "ok"}
+
+
+@router.get("/sessions", response_model=list[UserSessionOut])
+async def list_sessions(
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await auth_service.list_user_sessions(
+        db,
+        current_user["user_id"],
+        current_access_jti=current_user.get("access_jti"),
+    )
+
+
+@router.post("/sessions/revoke-others")
+async def revoke_other_sessions(
+    request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await auth_service.revoke_other_sessions(
+        db,
+        current_user["user_id"],
+        current_access_jti=current_user.get("access_jti"),
+    )
+    await audit_service.record_audit(
+        db,
+        action="auth.session.revoke_others",
+        user=current_user,
+        resource_type="user",
+        resource_id=current_user["user_id"],
+        detail={"revoked_count": res["revoked_count"]},
+        request=request,
+    )
+    return res
+
+
+@router.delete("/sessions/{session_id}")
+async def revoke_session(
+    session_id: str,
+    request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await auth_service.revoke_user_session(db, current_user["user_id"], session_id)
+    await audit_service.record_audit(
+        db,
+        action="auth.session.revoke",
+        user=current_user,
+        resource_type="user",
+        resource_id=current_user["user_id"],
+        detail={"session_id": session_id, "revoked_active": res["revoked_active"]},
+        request=request,
+    )
+    return res
 
 
 @router.get("/me", response_model=UserPublic)
@@ -118,7 +174,9 @@ async def get_me(
     if not user:
         raise NotFoundError("用户不存在")
     return auth_service.user_to_public(
-        user, is_online=await redis_manager.is_user_online(user.id)
+        user,
+        is_online=await redis_manager.is_user_online(user.id),
+        tokens_30d=await user_service.get_user_tokens_30d(db, user.id),
     )
 
 

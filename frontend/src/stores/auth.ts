@@ -80,28 +80,40 @@ export const useAuthStore = defineStore('auth', () => {
     setStoredTokens(t, refreshToken)
   }
 
+  function syncPreferencesAsync() {
+    void import('@/stores/preferences').then(({ usePreferencesStore }) => {
+      void usePreferencesStore().loadFromServer()
+    })
+  }
+
   function clearAuth() {
     token.value = ''
     user.value = null
     previewMemberMode.value = false
     clearStoredTokens()
+    void import('@/stores/preferences').then(({ usePreferencesStore }) => {
+      usePreferencesStore().reset()
+    })
   }
 
   async function login(username: string, password: string) {
     const { data } = await apiClient.post('/auth/login', { username, password })
     setAuth(data.access_token, data.user, data.refresh_token)
+    syncPreferencesAsync()
     return data
   }
 
   async function forceLogin(username: string, password: string) {
     const { data } = await apiClient.post('/auth/force-login', { username, password })
     setAuth(data.access_token, data.user, data.refresh_token)
+    syncPreferencesAsync()
     return data
   }
 
   async function register(username: string, password: string, display_name?: string) {
     const { data } = await apiClient.post('/auth/register', { username, password, display_name })
     setAuth(data.access_token, data.user, data.refresh_token)
+    syncPreferencesAsync()
     return data
   }
 
@@ -169,6 +181,9 @@ export const useAuthStore = defineStore('auth', () => {
     if (token.value) {
       apiClient.defaults.headers.common.Authorization = `Bearer ${token.value}`
       await fetchMe()
+      if (user.value) {
+        syncPreferencesAsync()
+      }
     }
   }
 

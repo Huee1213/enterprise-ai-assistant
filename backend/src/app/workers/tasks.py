@@ -200,7 +200,7 @@ async def run_process_document(doc_id: str) -> dict[str, Any]:
             return {"status": "failed", "doc_id": doc_id, "error": str(exc)[:500]}
 
 
-async def run_reindex_all(job_id: str) -> dict[str, Any]:
+async def run_reindex_all(job_id: str, triggered_by: str = "") -> dict[str, Any]:
     async with AsyncSessionLocal() as db:
         cfg = await config_service.get_effective_config(db, use_cache=False)
         total = (
@@ -217,6 +217,7 @@ async def run_reindex_all(job_id: str) -> dict[str, Any]:
             processed=0,
             total=int(total),
             target_id=job_id,
+            triggered_by=triggered_by,
             log_line=f"准备重索引 {total} 个分片",
         )
         await redis_manager.publish_json(
@@ -237,6 +238,7 @@ async def run_reindex_all(job_id: str) -> dict[str, Any]:
                 processed=0,
                 total=0,
                 target_id=job_id,
+                triggered_by=triggered_by,
                 log_line="无待重索引分片",
             )
             return {"done": 0, "total": 0, "dim": 0}
@@ -297,6 +299,7 @@ async def run_reindex_all(job_id: str) -> dict[str, Any]:
                 processed=done,
                 total=int(total),
                 target_id=job_id,
+                triggered_by=triggered_by,
                 log_line=f"重索引完成（dim={dim}）",
             )
             return {"done": done, "total": total, "dim": dim}
@@ -317,6 +320,7 @@ async def run_reindex_all(job_id: str) -> dict[str, Any]:
                 processed=0,
                 total=int(total),
                 target_id=job_id,
+                triggered_by=triggered_by,
                 error_message=err_msg,
                 log_line=f"ERROR: {err_msg[:200]}",
             )
@@ -346,8 +350,8 @@ async def process_document_task(doc_id: str) -> dict[str, Any]:
 
 
 @broker.task
-async def reindex_all_documents_task(job_id: str) -> dict[str, Any]:
-    return await run_reindex_all(job_id)
+async def reindex_all_documents_task(job_id: str, triggered_by: str = "") -> dict[str, Any]:
+    return await run_reindex_all(job_id, triggered_by=triggered_by)
 
 
 @broker.task

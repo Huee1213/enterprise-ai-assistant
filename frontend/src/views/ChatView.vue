@@ -19,6 +19,7 @@ import {
   XCircle,
 } from '@lucide/vue'
 import { useChatStore } from '@/stores/chat'
+import { usePreferencesStore } from '@/stores/preferences'
 import {
   createArtifact,
   exportArtifact,
@@ -54,6 +55,7 @@ import {
 type CanvasMotion = 'idle' | 'opening' | 'closing' | 'closing-max' | 'expanding' | 'restoring'
 
 const chat = useChatStore()
+const preferences = usePreferencesStore()
 const kbQuery = useKnowledgeBasesQuery(false)
 const scrollRef = useTemplateRef<HTMLDivElement>('scrollRef')
 const chatPanelRef = useTemplateRef<{ getSize?: () => number }>('chatPanelRef')
@@ -1003,6 +1005,7 @@ async function handleSaveToKb(kbId: string, kbName: string) {
             :uploading="uploadingFiles"
             :uploaded-items="uploadedItems"
             :has-pending-attachments="pendingAttachments.length > 0"
+            :send-shortcut="preferences.sendShortcut"
             @send="handleSend"
             @stop="handleStop"
             @toggle-agent-mode="chat.toggleAgentMode()"

@@ -173,4 +173,23 @@ describe('ChatInput', () => {
     await sendBtn.trigger('click')
     expect(wrapper.emitted('send')).toEqual([['']])
   })
+
+  it('respects ctrl_enter sendShortcut mode and preserves IME guard', async () => {
+    const wrapper = mount(ChatInput, { props: { sendShortcut: 'ctrl_enter' } })
+    const textarea = wrapper.find('textarea')
+    await textarea.setValue('快捷键测试')
+
+    await textarea.trigger('keydown', { key: 'Enter', ctrlKey: false, metaKey: false })
+    expect(wrapper.emitted('send')).toBeUndefined()
+
+    await textarea.trigger('keydown', { key: 'Enter', ctrlKey: true, isComposing: true })
+    expect(wrapper.emitted('send')).toBeUndefined()
+
+    await textarea.trigger('keydown', { key: 'Enter', ctrlKey: true, isComposing: false })
+    expect(wrapper.emitted('send')).toEqual([['快捷键测试']])
+
+    await textarea.setValue('Mac 快捷键')
+    await textarea.trigger('keydown', { key: 'Enter', metaKey: true, isComposing: false })
+    expect(wrapper.emitted('send')).toEqual([['快捷键测试'], ['Mac 快捷键']])
+  })
 })

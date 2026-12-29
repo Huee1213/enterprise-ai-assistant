@@ -18,7 +18,7 @@ import {
   Square,
   X,
 } from '@lucide/vue'
-import type { KnowledgeBase } from '@/types'
+import type { KnowledgeBase, SendShortcut } from '@/types'
 import { extractFilesFromDataTransfer, UPLOAD_ACCEPT_ATTR } from '@/utils/upload'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -51,6 +51,7 @@ interface Props {
   uploading?: boolean
   uploadedItems?: UploadedItemSummary[]
   hasPendingAttachments?: boolean
+  sendShortcut?: SendShortcut
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -63,6 +64,7 @@ const props = withDefaults(defineProps<Props>(), {
   uploading: false,
   uploadedItems: () => [],
   hasPendingAttachments: false,
+  sendShortcut: 'enter',
 })
 
 const emit = defineEmits<{
@@ -197,6 +199,13 @@ async function handleSubmit() {
 
 function handleKeydown(event: KeyboardEvent) {
   if (event.isComposing || event.keyCode === 229) return
+  if (props.sendShortcut === 'ctrl_enter') {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault()
+      void handleSubmit()
+    }
+    return
+  }
   if (event.key === 'Enter' && !event.shiftKey) {
     event.preventDefault()
     void handleSubmit()
@@ -389,7 +398,9 @@ function selectMode(targetAgentMode: boolean) {
             type="button"
             class="inline-flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-all duration-150 hover:bg-primary/90 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:bg-foreground/20 disabled:text-white dark:disabled:bg-foreground/20 dark:disabled:text-foreground/45"
             :disabled="props.disabled || props.uploading || !canSubmit"
-            title="发送"
+            :title="
+              props.sendShortcut === 'ctrl_enter' ? '发送（Ctrl/⌘ + Enter）' : '发送（Enter）'
+            "
             aria-label="发送消息"
             @click.stop="handleSubmit"
           >

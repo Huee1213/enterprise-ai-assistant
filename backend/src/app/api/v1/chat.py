@@ -43,6 +43,7 @@ from app.services import (
     platform_service,
     retrieval_service,
     user_service,
+    workspace_service,
 )
 from app.workers.tasks import post_chat_memory_task, run_post_chat_memory
 
@@ -52,6 +53,17 @@ router = APIRouter(prefix="/chat", tags=["Chat"])
 
 def _sse(event: str, data: Any) -> str:
     return f"data: {json.dumps({'event': event, 'data': data}, ensure_ascii=False)}\n\n"
+
+
+async def _apply_workspace_policies(
+    db: AsyncSession, user_id: str, cfg: dict[str, Any]
+) -> dict[str, Any]:
+    """Enforce workspace-level governance policies over runtime config."""
+    ws = await workspace_service.get_effective_workspace(db, user_id)
+    out = dict(cfg)
+    if ws.hitl_enforced:
+        out["enable_hitl"] = True
+    return out
 
 
 async def _ensure_conversation(
@@ -175,6 +187,7 @@ async def chat_stream(
     await user_service.check_user_token_quota(db, user_id, str(current_user.get("role") or "employee"))
     mode = "rag" if body.mode == "rag" else "agent"
     cfg = await config_service.get_effective_config(db)
+    cfg = await _apply_workspace_policies(db, user_id, cfg)
     allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
         db, current_user, body.kb_ids or None, admin_bypass=False
     )
@@ -482,6 +495,7 @@ async def resume_chat_stream(
         raise NotFoundError("对话不存在")
 
     cfg = await config_service.get_effective_config(db)
+    cfg = await _apply_workspace_policies(db, user_id, cfg)
     allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
         db, current_user, conv.kb_ids or None, admin_bypass=False
     )
@@ -574,6 +588,7 @@ async def chat_simple(
     await user_service.check_user_token_quota(db, user_id, str(current_user.get("role") or "employee"))
     mode = "rag" if body.mode == "rag" else "agent"
     cfg = await config_service.get_effective_config(db)
+    cfg = await _apply_workspace_policies(db, user_id, cfg)
     allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
         db, current_user, body.kb_ids or None, admin_bypass=False
     )

@@ -1,341 +1,316 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
-import { toast } from 'vue-sonner'
-import { CheckCircle2, Cpu, RefreshCw, Shield, XCircle } from '@lucide/vue'
-import { fetchAgentConfig, fetchRemoteModels, updateAgentConfig } from '@/api/agentConfig'
-import { updateWorkspaceSettings } from '@/api/workspaces'
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  Activity,
+  Bot,
+  Building2,
+  Cpu,
+  Shield,
+  SlidersHorizontal,
+  User as UserIcon,
+} from '@lucide/vue'
+import { useAgentConfigQuery, useInvalidateAgentConfig } from '@/queries/agentConfig'
 import { useHealthQuery } from '@/queries/health'
 import { useInvalidateWorkspaces, useWorkspacesQuery } from '@/queries/workspaces'
-import type { ModelItem } from '@/types'
-import ComboboxInput, { type ComboboxOption } from '@/components/common/ComboboxInput.vue'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Switch } from '@/components/ui/switch'
+import { useAuthStore } from '@/stores/auth'
+import AgentRuntimeTab from '@/components/settings/AgentRuntimeTab.vue'
+import ModelsEmbeddingTab from '@/components/settings/ModelsEmbeddingTab.vue'
+import PersonalSettingsTab from '@/components/settings/PersonalSettingsTab.vue'
+import RetrievalSettingsTab from '@/components/settings/RetrievalSettingsTab.vue'
+import SystemHealthAuditTab from '@/components/settings/SystemHealthAuditTab.vue'
+import WorkspaceGovernanceTab from '@/components/settings/WorkspaceGovernanceTab.vue'
+import { Badge } from '@/components/ui/badge'
 
-const PROVIDER_OPTIONS: ComboboxOption[] = [
-  { value: 'openrouter', description: '多模型聚合路由' },
-  { value: 'openai', description: 'OpenAI 官方 / 兼容接口' },
-  { value: 'deepseek', description: 'DeepSeek 官方接口' },
-  { value: 'anthropic', description: 'Claude 官方接口' },
-  { value: 'ollama', description: '本地开源模型服务' },
-]
+type SettingsTabKey = 'preferences' | 'workspace' | 'models' | 'retrieval' | 'agent' | 'system'
 
-const OPENROUTER_RECOMMENDED: string[] = [
-  'google/gemini-2.5-flash-lite',
-  'openai/gpt-4o-mini',
-  'google/gemini-3.1-flash-lite',
-  'deepseek/deepseek-v3.2',
-  'openai/gpt-4.1-mini',
-]
+interface NavItem {
+  key: SettingsTabKey
+  label: string
+  icon: typeof UserIcon
+  adminOnly?: boolean
+}
 
-const workspacesQuery = useWorkspacesQuery(true)
+const route = useRoute()
+const router = useRouter()
+const auth = useAuthStore()
+
+const canManageSettings = computed(
+  () => auth.effectiveIsAdmin && auth.hasPermission('agent.config'),
+)
+
+const isPreviewingMember = computed(() => auth.isAdmin && !auth.effectiveIsAdmin)
+
+const workspacesQuery = useWorkspacesQuery(computed(() => auth.isLoggedIn))
 const invalidateWorkspaces = useInvalidateWorkspaces()
-const healthQuery = useHealthQuery({ poll: false })
+const agentConfigQuery = useAgentConfigQuery(canManageSettings)
+const invalidateAgentConfig = useInvalidateAgentConfig()
+const healthQuery = useHealthQuery({ poll: true })
 
-const ssoConflict = ref(true)
-const fernetMask = ref(true)
-const hitlEnforce = ref(true)
-const monthlyQuota = ref('68000000')
-const savingPolicy = ref(false)
+const pollingEnabled = ref(false)
+const activeTab = ref<SettingsTabKey>('preferences')
 
-const llmProvider = ref('openai')
-const llmModel = ref('')
-const llmApiBase = ref('')
-const llmApiKey = ref('')
-const embeddingModel = ref('')
-const savingEndpoint = ref(false)
-const fetchingModels = ref(false)
-const remoteModels = ref<ModelItem[]>([])
-
-const activeWorkspace = computed(() => {
-  const payload = workspacesQuery.data.value
-  if (!payload) return null
-  return payload.items.find((w) => w.id === payload.active_workspace_id) ?? payload.items[0] ?? null
+const navGroups = computed(() => {
+  const groups: Array<{ title: string; items: NavItem[] }> = [
+    {
+      title: '个人与账号',
+      items: [{ key: 'preferences', label: '个人偏好与会话', icon: UserIcon }],
+    },
+  ]
+  if (canManageSettings.value) {
+    groups.push({
+      title: '平台治理与引擎',
+      items: [
+        { key: 'workspace', label: '工作空间与安全', icon: Building2, adminOnly: true },
+        { key: 'models', label: '大模型与向量引擎', icon: Cpu, adminOnly: true },
+        { key: 'retrieval', label: '检索、重排与分块', icon: SlidersHorizontal, adminOnly: true },
+        { key: 'agent', label: '智能体运行时与工具', icon: Bot, adminOnly: true },
+      ],
+    })
+  }
+  groups.push({
+    title: '监控与诊断',
+    items: [
+      {
+        key: 'system',
+        label: canManageSettings.value ? '运行状态与审计' : '运行状态',
+        icon: Activity,
+      },
+    ],
+  })
+  return groups
 })
 
-const services = computed(() => healthQuery.data.value?.services ?? [])
+const flatNavItems = computed(() => navGroups.value.flatMap((g) => g.items))
+const allowedTabKeys = computed(() => new Set(flatNavItems.value.map((i) => i.key)))
 
-const modelOptions = computed<ComboboxOption[]>(() => {
-  const seen = new Set<string>()
-  const out: ComboboxOption[] = []
-  for (const m of OPENROUTER_RECOMMENDED) {
-    if (!seen.has(m)) {
-      seen.add(m)
-      out.push({ value: m, badge: '推荐' })
-    }
+function resolveTabFromQuery(raw: unknown): SettingsTabKey {
+  const val = typeof raw === 'string' ? raw : ''
+  if (allowedTabKeys.value.has(val as SettingsTabKey)) {
+    return val as SettingsTabKey
   }
-  for (const item of remoteModels.value) {
-    if (item.id && !seen.has(item.id)) {
-      seen.add(item.id)
-      const desc = item.name && item.name !== item.id ? item.name : item.description
-      out.push({ value: item.id, description: desc, badge: '远端' })
-    }
-  }
-  return out
-})
-
-watch(llmProvider, (val) => {
-  if (
-    val.trim().toLowerCase() === 'openrouter' &&
-    (!llmApiBase.value.trim() || llmApiBase.value.includes('api.openai.com'))
-  ) {
-    llmApiBase.value = 'https://openrouter.ai/api/v1'
-  }
-})
+  return canManageSettings.value ? 'workspace' : 'preferences'
+}
 
 watch(
-  activeWorkspace,
-  (ws) => {
-    if (!ws) return
-    ssoConflict.value = ws.sso_conflict_enabled
-    fernetMask.value = ws.fernet_mask_enabled
-    hitlEnforce.value = ws.hitl_enforced
-    monthlyQuota.value = String(ws.monthly_token_quota)
+  [() => route.query.tab, canManageSettings],
+  ([tabQuery]) => {
+    const resolved = resolveTabFromQuery(tabQuery)
+    if (activeTab.value !== resolved) {
+      activeTab.value = resolved
+    }
   },
   { immediate: true },
 )
 
-async function loadAgentCfg() {
-  try {
-    const res = await fetchAgentConfig()
-    const cfg = res.config || {}
-    llmProvider.value = String(cfg.llm_provider ?? 'openai')
-    llmModel.value = String(cfg.llm_model ?? '')
-    llmApiBase.value = String(cfg.llm_api_base ?? '')
-    llmApiKey.value = String(cfg.llm_api_key ?? '')
-    embeddingModel.value = String(cfg.embedding_model ?? '')
-  } catch {
-    // non-admin members may not have agent.config permission
-  }
-}
-
-onMounted(() => {
-  void loadAgentCfg()
+const activeWorkspace = computed(() => {
+  const p = workspacesQuery.data.value
+  if (!p?.items?.length) return null
+  return p.items.find((w) => w.id === p.active_workspace_id) ?? p.items[0] ?? null
 })
 
-async function savePolicies() {
-  if (!activeWorkspace.value || savingPolicy.value) return
-  savingPolicy.value = true
-  try {
-    const parsedQuota = Math.max(100_000, Number(monthlyQuota.value) || 68_000_000)
-    await updateWorkspaceSettings(activeWorkspace.value.id, {
-      monthly_token_quota: parsedQuota,
-      sso_conflict_enabled: ssoConflict.value,
-      fernet_mask_enabled: fernetMask.value,
-      hitl_enforced: hitlEnforce.value,
-    })
-    await invalidateWorkspaces()
-    toast.success('安全策略已更新')
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '保存策略失败')
-  } finally {
-    savingPolicy.value = false
+const overriddenCount = computed(() => agentConfigQuery.data.value?.overridden_keys?.length ?? 0)
+
+function selectTab(key: SettingsTabKey) {
+  if (!allowedTabKeys.value.has(key)) return
+  activeTab.value = key
+  void router.replace({ query: { ...route.query, tab: key } })
+}
+
+function handleTabFromChild(key: string) {
+  selectTab(key as SettingsTabKey)
+}
+
+async function handleWorkspacesRefresh() {
+  await invalidateWorkspaces()
+  if (canManageSettings.value) {
+    await invalidateAgentConfig()
   }
 }
 
-async function handleFetchModels() {
-  if (fetchingModels.value) return
-  fetchingModels.value = true
-  try {
-    const list = await fetchRemoteModels({
-      provider: llmProvider.value,
-      api_key: llmApiKey.value,
-      api_base: llmApiBase.value,
-    })
-    remoteModels.value = list
-    toast.success(`已拉取 ${list.length} 个可用模型`)
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '拉取模型列表失败')
-  } finally {
-    fetchingModels.value = false
-  }
+async function handleConfigUpdated() {
+  await Promise.all([invalidateAgentConfig(), healthQuery.refetch()])
 }
 
-async function saveEndpoints() {
-  if (savingEndpoint.value) return
-  savingEndpoint.value = true
-  try {
-    await updateAgentConfig({
-      llm_provider: llmProvider.value,
-      llm_model: llmModel.value,
-      llm_api_base: llmApiBase.value,
-      llm_api_key: llmApiKey.value,
-      embedding_model: embeddingModel.value,
-    })
-    await Promise.all([loadAgentCfg(), healthQuery.refetch()])
-    toast.success('大模型与向量端点配置已热同步')
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '保存端点配置失败')
-  } finally {
-    savingEndpoint.value = false
-  }
+function handleRefreshHealth() {
+  void healthQuery.refetch()
 }
 
-function isServiceHealthy(status: string) {
-  return status === 'connected' || status === 'configured' || status === 'ok'
+function handleChangePoll(seconds: number) {
+  if (seconds <= 0) {
+    healthQuery.stopPolling()
+    pollingEnabled.value = false
+    return
+  }
+  if (!pollingEnabled.value) {
+    pollingEnabled.value = true
+    healthQuery.startPolling()
+  }
+  healthQuery.setRefreshSeconds(seconds)
 }
+
+onUnmounted(() => {
+  if (pollingEnabled.value) {
+    healthQuery.stopPolling()
+    pollingEnabled.value = false
+  }
+})
 </script>
 
 <template>
   <div class="h-full overflow-y-auto bg-background px-6 py-6 sm:px-10">
-    <div class="mx-auto max-w-4xl space-y-6">
-      <div class="flex flex-wrap items-center justify-between gap-3">
+    <div class="mx-auto max-w-5xl space-y-6">
+      <!-- Page Header -->
+      <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 class="text-xl font-semibold tracking-tight">系统设置</h1>
           <p class="mt-0.5 text-[13px] text-muted-foreground">
-            运行环境摘要、安全策略、模型端点与基础设施健康状态
+            {{
+              canManageSettings
+                ? '统一管理个人偏好、工作空间治理、大模型与向量引擎及系统运行状态'
+                : '管理个人外观偏好、对话习惯、登录会话并查看服务健康状态'
+            }}
           </p>
         </div>
-        <Button
-          size="sm"
-          class="rounded-full px-4 text-xs"
-          :disabled="savingPolicy || !activeWorkspace"
-          @click="savePolicies"
-        >
-          保存策略
-        </Button>
-      </div>
 
-      <div
-        class="space-y-4 rounded-2xl border border-border bg-card p-5 transition-all duration-200 hover:border-foreground/20"
-      >
-        <h2 class="flex items-center gap-2 text-sm font-semibold">
-          <Shield class="size-4" />
-          安全与治理策略
-        </h2>
-        <div class="flex items-center justify-between border-t border-border/60 pt-3">
-          <div>
-            <p class="text-xs font-medium">单点登录互斥（会话冲突拦截）</p>
-            <p class="text-[11px] text-muted-foreground">新设备登录时提示冲突并轮换刷新令牌。</p>
-          </div>
-          <Switch v-model="ssoConflict" />
-        </div>
-        <div class="flex items-center justify-between border-t border-border/60 pt-3">
-          <div>
-            <p class="text-xs font-medium">Fernet 密钥加密与返回值脱敏</p>
-            <p class="text-[11px] text-muted-foreground">
-              数据库内 API 密钥与 MCP 请求头加密存储，接口仅返回掩码。
-            </p>
-          </div>
-          <Switch v-model="fernetMask" />
-        </div>
-        <div class="flex items-center justify-between border-t border-border/60 pt-3">
-          <div>
-            <p class="text-xs font-medium">强制高危工具人工审批拦截</p>
-            <p class="text-[11px] text-muted-foreground">
-              外发邮件、采购审批等动作必须经人工确认后方可执行。
-            </p>
-          </div>
-          <Switch v-model="hitlEnforce" />
-        </div>
-        <div class="flex items-center justify-between gap-4 border-t border-border/60 pt-3">
-          <div>
-            <p class="text-xs font-medium">月度 Token 配额上限</p>
-            <p class="text-[11px] text-muted-foreground">用于左侧边栏配额进度条与超额预警。</p>
-          </div>
-          <Input v-model="monthlyQuota" class="h-8 w-40 text-right font-mono text-xs" />
-        </div>
-      </div>
-
-      <div
-        class="space-y-4 rounded-2xl border border-border bg-card p-5 transition-all duration-200 hover:border-foreground/20"
-      >
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="flex items-center gap-2 text-sm font-semibold">
-            <Cpu class="size-4" />
-            大模型与向量端点配置
-          </h2>
-          <div class="flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="xs"
-              class="rounded-full px-3 text-xs"
-              :disabled="fetchingModels"
-              @click="handleFetchModels"
-            >
-              <RefreshCw class="size-3.5" :class="fetchingModels ? 'animate-spin' : ''" />
-              拉取模型列表
-            </Button>
-            <Button
-              variant="outline"
-              size="xs"
-              class="rounded-full px-3.5 text-xs"
-              :disabled="savingEndpoint"
-              @click="saveEndpoints"
-            >
-              保存端点
-            </Button>
-          </div>
-        </div>
-        <div class="grid gap-3 border-t border-border/60 pt-3 sm:grid-cols-2">
-          <div class="space-y-1">
-            <label class="text-[11px] text-muted-foreground">模型服务商</label>
-            <ComboboxInput
-              v-model="llmProvider"
-              :options="PROVIDER_OPTIONS"
-              placeholder="openrouter / openai / anthropic / ollama"
-              input-class="h-8 text-xs"
-            />
-          </div>
-          <div class="space-y-1">
-            <label class="text-[11px] text-muted-foreground">主对话模型</label>
-            <ComboboxInput
-              v-model="llmModel"
-              :options="modelOptions"
-              placeholder="google/gemini-2.5-flash-lite"
-              input-class="h-8 text-xs"
-            />
-          </div>
-          <div class="space-y-1">
-            <label class="text-[11px] text-muted-foreground">API 接口地址</label>
-            <Input
-              v-model="llmApiBase"
-              placeholder="https://openrouter.ai/api/v1"
-              class="h-8 font-mono text-xs"
-            />
-          </div>
-          <div class="space-y-1">
-            <label class="text-[11px] text-muted-foreground">API 密钥（留掩码保持不变）</label>
-            <Input
-              v-model="llmApiKey"
-              type="password"
-              placeholder="sk-••••"
-              class="h-8 font-mono text-xs"
-            />
-          </div>
-          <div class="space-y-1 sm:col-span-2">
-            <label class="text-[11px] text-muted-foreground">向量化模型</label>
-            <Input v-model="embeddingModel" class="h-8 font-mono text-xs" />
-          </div>
-        </div>
-      </div>
-
-      <div
-        class="rounded-2xl border border-border bg-card p-5 transition-all duration-200 hover:border-foreground/20"
-      >
-        <h2 class="mb-4 text-sm font-semibold">基础设施健康状态</h2>
-        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          <div
-            v-for="svc in services"
-            :key="svc.name"
-            class="flex items-start gap-2.5 rounded-xl border border-border/70 bg-surface-subtle p-3.5 transition-all duration-200 hover:border-foreground/25 hover:shadow-xs"
+        <div class="flex flex-wrap items-center gap-2">
+          <span
+            class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-2.5 py-1 text-[11px] font-medium"
           >
-            <Transition name="icon-swap" mode="out-in">
-              <CheckCircle2
-                v-if="isServiceHealthy(svc.status)"
-                key="ok"
-                class="mt-0.5 size-4 shrink-0 text-emerald-500"
-              />
-              <XCircle v-else key="warn" class="mt-0.5 size-4 shrink-0 text-amber-500" />
-            </Transition>
-            <div class="min-w-0">
-              <p class="truncate text-xs font-medium">{{ svc.name }}</p>
-              <p class="mt-0.5 truncate text-[11px] text-muted-foreground">
-                {{ svc.info || svc.status }}
-              </p>
-            </div>
-          </div>
+            <span
+              class="size-1.5 rounded-full"
+              :class="
+                healthQuery.data.value?.status === 'healthy' ? 'bg-emerald-500' : 'bg-amber-500'
+              "
+            />
+            {{
+              healthQuery.data.value?.status === 'healthy'
+                ? '系统运行正常'
+                : healthQuery.data.value
+                  ? '部分服务降级'
+                  : '状态检测中'
+            }}
+          </span>
+          <Badge variant="secondary" class="rounded-full font-mono text-[10.5px]">
+            v{{ healthQuery.data.value?.version || '2.5.0' }}
+          </Badge>
+          <Badge
+            v-if="canManageSettings && overriddenCount > 0"
+            variant="outline"
+            class="rounded-full text-[10.5px] tabular-nums"
+          >
+            已覆盖 {{ overriddenCount }} 项
+          </Badge>
         </div>
+      </div>
+
+      <!-- Member Perspective Notice -->
+      <div
+        v-if="isPreviewingMember"
+        class="flex items-center gap-2 rounded-2xl border border-amber-500/30 bg-amber-500/5 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300"
+      >
+        <Shield class="size-4 shrink-0" />
+        <span
+          >当前处于「成员视角」，仅展示普通成员可见的个人偏好与系统状态。切回顶栏「管理员视角」可管理平台配置。</span
+        >
+      </div>
+
+      <!-- Mobile Horizontal Navigation -->
+      <div class="flex gap-1.5 overflow-x-auto pb-1 lg:hidden">
+        <button
+          v-for="item in flatNavItems"
+          :key="item.key"
+          type="button"
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-all"
+          :class="
+            activeTab === item.key
+              ? 'border-foreground bg-foreground text-background'
+              : 'border-border bg-card text-muted-foreground hover:text-foreground'
+          "
+          @click="selectTab(item.key)"
+        >
+          <component :is="item.icon" class="size-3.5" />
+          {{ item.label }}
+        </button>
+      </div>
+
+      <!-- Desktop Split Layout -->
+      <div class="grid gap-6 lg:grid-cols-12">
+        <aside class="hidden lg:col-span-3 lg:block">
+          <nav class="sticky top-0 space-y-5">
+            <div v-for="group in navGroups" :key="group.title" class="space-y-1">
+              <p class="px-2.5 pb-1 text-[11px] font-medium text-muted-foreground">
+                {{ group.title }}
+              </p>
+              <button
+                v-for="item in group.items"
+                :key="item.key"
+                type="button"
+                class="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition-all duration-150 active:scale-[0.98]"
+                :class="
+                  activeTab === item.key
+                    ? 'bg-accent font-medium text-foreground'
+                    : 'text-foreground/80 hover:bg-accent/60 hover:text-foreground'
+                "
+                @click="selectTab(item.key)"
+              >
+                <component
+                  :is="item.icon"
+                  class="size-4 shrink-0"
+                  :class="activeTab === item.key ? 'text-foreground' : 'text-muted-foreground'"
+                />
+                <span class="truncate">{{ item.label }}</span>
+              </button>
+            </div>
+          </nav>
+        </aside>
+
+        <section class="min-w-0 lg:col-span-9">
+          <Transition name="panel-fade" mode="out-in">
+            <PersonalSettingsTab v-if="activeTab === 'preferences'" key="preferences" />
+            <WorkspaceGovernanceTab
+              v-else-if="activeTab === 'workspace' && canManageSettings"
+              key="workspace"
+              :payload="workspacesQuery.data.value ?? null"
+              :runtime-info="agentConfigQuery.data.value?.runtime_info"
+              @refresh="handleWorkspacesRefresh"
+            />
+            <ModelsEmbeddingTab
+              v-else-if="activeTab === 'models' && canManageSettings"
+              key="models"
+              :config-response="agentConfigQuery.data.value ?? null"
+              :enabled="canManageSettings"
+              @updated="handleConfigUpdated"
+            />
+            <RetrievalSettingsTab
+              v-else-if="activeTab === 'retrieval' && canManageSettings"
+              key="retrieval"
+              :config-response="agentConfigQuery.data.value ?? null"
+              @updated="handleConfigUpdated"
+            />
+            <AgentRuntimeTab
+              v-else-if="activeTab === 'agent' && canManageSettings"
+              key="agent"
+              :config-response="agentConfigQuery.data.value ?? null"
+              :active-workspace="activeWorkspace"
+              @updated="handleConfigUpdated"
+              @goto-tab="handleTabFromChild"
+            />
+            <SystemHealthAuditTab
+              v-else
+              key="system"
+              :health="healthQuery.data.value ?? null"
+              :health-loading="healthQuery.isLoading.value"
+              :poll-seconds="healthQuery.refreshSeconds.value"
+              :polling-enabled="pollingEnabled"
+              :can-manage-settings="canManageSettings"
+              :config-response="agentConfigQuery.data.value ?? null"
+              @refresh-health="handleRefreshHealth"
+              @change-poll="handleChangePoll"
+              @config-reset="handleConfigUpdated"
+            />
+          </Transition>
+        </section>
       </div>
     </div>
   </div>

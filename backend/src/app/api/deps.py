@@ -107,6 +107,7 @@ async def get_current_user(
         "role": user.role,
         "is_super_admin": user.role == "super_admin",
         "permissions": expand_permissions(user.permissions if isinstance(user.permissions, list) else []),
+        "access_jti": jti,
     }
 
 

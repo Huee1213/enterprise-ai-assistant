@@ -93,14 +93,14 @@
     2. `文件夹`：对话文件夹树（支持新建文件夹与关键字筛选，默认展开）
     3. `管理`（仅 `effectiveIsAdmin` 可见）：知识库存储、MCP 与连接器、用量与配额、日志与追踪、API 密钥、异步任务、成员与权限
     4. `优化`：评测中心（`/evaluations`）
-  - 底部固定区：月度 Token 配额卡片（标题 + 百分比 + `h-1.5` `<Progress>` + 3 个基础设施健康圆点 `PostgreSQL` / `Valkey` / `Taskiq`）+ `系统设置 v2.5`。
+  - 底部固定区：独立 `SidebarStatusCard`（展开态紧凑配额与状态卡 / 收起态药丸触发器，支持四态健康点消除假绿灯、角色自适应「空间 / 个人」双维度配额与 `80%`/`100%` 语义变色进度条、运行中异步任务脉冲角标、60s 可见性感知静默刷新；点击右侧弹出 `Popover` 诊断面板展示双维度配额明细、全部 6 项服务状态及按权限快捷跳转）+ 独立 `系统设置` 按钮（动态展示 `/health.version`）。
 - **顶部工具栏**：高度 `h-12`、`border-b border-border px-4`。
   - 左侧：工作空间下拉选择器 + `/` + 当前页面标题面包屑。
   - 右侧：`搜索... ⌘K` 胶囊触发器、`管理员视角 / 成员视角` 切换胶囊、`API 文档` 抽屉触发器、主题切换按钮（`Sun` / `Moon`）、用户头像菜单（`个人资料` / `退出登录`）。
 
 ### 4.2 页面容器宽度与分栏阶梯
 
-- **系统设置（`SettingsView`）**：`mx-auto max-w-4xl px-6 py-6 sm:px-10 space-y-6`
+- **系统设置（`SettingsView`）**：`mx-auto max-w-5xl px-6 py-6 sm:px-10 space-y-6`（桌面端 `lg:grid-cols-12` 左 3 列粘性分组导航 + 右 9 列内容区，移动端横向胶囊导航；按权限与视角分层展示）
 - **提示词中心（`PromptsHubView`）**：`mx-auto max-w-5xl px-6 py-8 sm:px-10 space-y-8`
 - **控制台列表与分析页**（`AgentBuilder`、`Documents`、`AdminMcp`、`UsageAnalytics`、`LogsTrace`、`ApiKeys`、`Batches`、`AdminUsers`、`Evaluations`）：`mx-auto max-w-6xl px-6 py-6 sm:px-10 space-y-6`
 - **智能问答与画布（`ChatView`）**：无外边距全幅分栏（`SplitterGroup`），子工具栏 `h-10`，左聊天栏默认 `46%`（`min-size: 30`）、内文居中 `max-w-2xl`；右画布默认 `54%`（`min-size: 35`）、纸张卡片 `max-w-[740px] min-h-[600px] px-8 py-8`。`<SplitterGroup>` 须绑定 `:key="canvasOpen ? (canvasExpanded ? 'max' : 'split') : 'chat'"` 以确保打开时分栏比例立即生效。

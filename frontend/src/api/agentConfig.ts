@@ -3,18 +3,33 @@ import { consumeSSEStream } from './sse'
 import type {
   AgentConfigMap,
   AgentConfigResponse,
+  ConfigAuditItem,
   EmbeddingStatus,
   EmbeddingStreamEvent,
+  LlmTestResult,
   ModelItem,
 } from '@/types'
 
-export async function fetchAgentConfig(): Promise<AgentConfigResponse> {
-  const { data } = await apiClient.get<AgentConfigResponse>('/agent/config')
-  return { config: data.config || {}, defaults: data.defaults || {}, sections: data.sections }
+function normalizeConfigResponse(data: AgentConfigResponse): AgentConfigResponse {
+  return {
+    config: data.config || {},
+    defaults: data.defaults || {},
+    sections: data.sections,
+    overridden_keys: data.overridden_keys || [],
+    updated_at: data.updated_at ?? null,
+    updated_by: data.updated_by ?? null,
+    runtime_info: data.runtime_info,
+  }
 }
 
-export async function updateAgentConfig(config: AgentConfigMap): Promise<void> {
-  await apiClient.put('/agent/config', { config })
+export async function fetchAgentConfig(): Promise<AgentConfigResponse> {
+  const { data } = await apiClient.get<AgentConfigResponse>('/agent/config')
+  return normalizeConfigResponse(data)
+}
+
+export async function updateAgentConfig(config: AgentConfigMap): Promise<AgentConfigResponse> {
+  const { data } = await apiClient.put<AgentConfigResponse>('/agent/config', { config })
+  return normalizeConfigResponse(data)
 }
 
 export async function resetAgentConfig(section?: string): Promise<AgentConfigResponse> {
@@ -22,7 +37,26 @@ export async function resetAgentConfig(section?: string): Promise<AgentConfigRes
     '/agent/config/reset',
     section ? { section } : {},
   )
-  return { config: data.config || {}, defaults: data.defaults || {}, sections: data.sections }
+  return normalizeConfigResponse(data)
+}
+
+export async function testLlmConnection(payload: {
+  provider?: string
+  model?: string
+  api_key?: string
+  api_base?: string
+  temperature?: number
+  max_tokens?: number
+}): Promise<LlmTestResult> {
+  const { data } = await apiClient.post<LlmTestResult>('/agent/config/test-llm', payload)
+  return data
+}
+
+export async function fetchConfigAudit(limit = 15): Promise<ConfigAuditItem[]> {
+  const { data } = await apiClient.get<{ items?: ConfigAuditItem[] }>('/agent/config/audit', {
+    params: { limit },
+  })
+  return Array.isArray(data.items) ? data.items : []
 }
 
 export async function fetchRemoteModels(payload: {

@@ -6,12 +6,12 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
-from app.core.exceptions import BadRequestError, ConflictError, UnauthorizedError
+from app.core.exceptions import BadRequestError, ConflictError, NotFoundError, UnauthorizedError
 from app.core.permissions import expand_permissions
 from app.core.redis import redis_manager
 from app.core.security import (
@@ -126,12 +126,10 @@ async def login(
         raise UnauthorizedError("用户名或密码错误", code="INVALID_CREDENTIALS")
 
     if not force and await redis_manager.has_active_session(user.id):
-        from app.models.platform import Workspace
+        from app.services import workspace_service
 
-        ws = (
-            await db.execute(select(Workspace).where(Workspace.is_default.is_(True)).limit(1))
-        ).scalar_one_or_none()
-        sso_enabled = bool(ws.sso_conflict_enabled) if ws is not None else True
+        ws = await workspace_service.get_effective_workspace(db, user.id)
+        sso_enabled = bool(ws.sso_conflict_enabled)
         if sso_enabled:
             raise ConflictError("该账号已在别处登录，是否强制登录？", code="SESSION_CONFLICT")
 
@@ -175,8 +173,109 @@ async def refresh_tokens(
     return await issue_tokens(db, user, ip_address=ip_address, user_agent=user_agent)
 
 
-async def logout(user_id: str) -> None:
+def _ensure_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+async def logout(user_id: str, db: AsyncSession | None = None) -> None:
     await redis_manager.remove_user_session(user_id)
+    if db is not None:
+        await db.execute(
+            update(UserSession)
+            .where(UserSession.user_id == user_id, UserSession.is_revoked.is_(False))
+            .values(is_revoked=True)
+        )
+        await db.commit()
+
+
+async def list_user_sessions(
+    db: AsyncSession,
+    user_id: str,
+    current_access_jti: str | None = None,
+    limit: int = 20,
+) -> list[dict[str, Any]]:
+    rows = (
+        await db.execute(
+            select(UserSession)
+            .where(UserSession.user_id == user_id)
+            .order_by(UserSession.created_at.desc())
+            .limit(limit)
+        )
+    ).scalars().all()
+
+    active_jti = await redis_manager.get_active_access_jti(user_id)
+    active_hash = hash_token_jti(active_jti) if active_jti else ""
+    current_hash = hash_token_jti(current_access_jti) if current_access_jti else ""
+    now = datetime.now(UTC)
+
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        is_current = bool(current_hash and row.access_jti_hash == current_hash)
+        exp = _ensure_utc(row.expires_at)
+        is_expired = bool(exp and exp <= now)
+        if row.is_revoked:
+            status = "revoked"
+        elif is_expired:
+            status = "expired"
+        elif (active_hash and row.access_jti_hash == active_hash) or (
+            not active_hash and is_current
+        ):
+            status = "active"
+        else:
+            status = "replaced"
+        out.append(
+            {
+                "id": row.id,
+                "ip_address": row.ip_address or "",
+                "user_agent": row.user_agent or "",
+                "created_at": row.created_at.isoformat() if row.created_at else "",
+                "expires_at": exp.isoformat() if exp else "",
+                "is_revoked": bool(row.is_revoked),
+                "is_current": is_current,
+                "status": status,
+            }
+        )
+    return out
+
+
+async def revoke_user_session(
+    db: AsyncSession, user_id: str, session_id: str
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            select(UserSession).where(UserSession.id == session_id, UserSession.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    if not row:
+        raise NotFoundError("会话不存在")
+    row.is_revoked = True
+    await db.commit()
+
+    active_jti = await redis_manager.get_active_access_jti(user_id)
+    revoked_active = bool(active_jti and hash_token_jti(active_jti) == row.access_jti_hash)
+    if revoked_active:
+        await redis_manager.remove_user_session(user_id)
+    return {
+        "status": "ok",
+        "session_id": session_id,
+        "revoked_active": revoked_active,
+    }
+
+
+async def revoke_other_sessions(
+    db: AsyncSession, user_id: str, current_access_jti: str | None = None
+) -> dict[str, Any]:
+    stmt = update(UserSession).where(
+        UserSession.user_id == user_id,
+        UserSession.is_revoked.is_(False),
+    )
+    if current_access_jti:
+        stmt = stmt.where(UserSession.access_jti_hash != hash_token_jti(current_access_jti))
+    res = await db.execute(stmt.values(is_revoked=True))
+    await db.commit()
+    return {"status": "ok", "revoked_count": int(res.rowcount or 0)}
 
 
 async def create_user_account(

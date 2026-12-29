@@ -32,6 +32,7 @@ import {
 } from '@lucide/vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
+import { usePreferencesStore } from '@/stores/preferences'
 import { useThemeStore } from '@/stores/theme'
 import { createFolder } from '@/api/folders'
 import { setActiveWorkspace } from '@/api/workspaces'
@@ -41,6 +42,7 @@ import { useInvalidateWorkspaces, useWorkspacesQuery } from '@/queries/workspace
 import { prefetchRoute, prefetchWorkspaceRoutes } from '@/router'
 import ApiDocsDrawer from '@/components/layout/ApiDocsDrawer.vue'
 import CommandPalette from '@/components/layout/CommandPalette.vue'
+import SidebarStatusCard from '@/components/layout/SidebarStatusCard.vue'
 import ProfileEditor from '@/components/common/ProfileEditor.vue'
 import { Button } from '@/components/ui/button'
 import {
@@ -58,11 +60,11 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { Input } from '@/components/ui/input'
-import { Progress } from '@/components/ui/progress'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 const auth = useAuthStore()
 const chat = useChatStore()
+const preferences = usePreferencesStore()
 const theme = useThemeStore()
 const route = useRoute()
 const router = useRouter()
@@ -211,7 +213,9 @@ const activeWorkspaceName = computed(() => {
   const found = workspaces.value.find((w) => w.id === activeWorkspaceId.value)
   return found?.name ?? '默认企业空间'
 })
-const quotaPercent = computed(() => workspacesQuery.data.value?.quota?.percent ?? 0)
+const appVersionLabel = computed(() =>
+  healthQuery.data.value?.version ? `v${healthQuery.data.value.version}` : 'v2.5',
+)
 
 const folders = computed(() => foldersQuery.data.value ?? [])
 const uncategorizedConvs = computed(() => {
@@ -222,9 +226,9 @@ const uncategorizedConvs = computed(() => {
   )
 })
 
-const dbOnline = computed(() => healthQuery.data.value?.db_connected ?? true)
-const redisOnline = computed(() => healthQuery.data.value?.redis_connected ?? true)
-const workerOnline = computed(() => healthQuery.data.value?.worker_alive ?? true)
+function handleRefreshStatus() {
+  void Promise.all([healthQuery.refetch(), invalidateWorkspaces()])
+}
 
 const userInitial = computed(() => {
   const name = auth.user?.display_name || auth.user?.username || 'A'
@@ -286,12 +290,24 @@ async function handleNewChat() {
   if (creatingChat.value) return
   creatingChat.value = true
   try {
-    await chat.createNewConversation({ title: '新对话', create_artifact: true })
+    await chat.createNewConversation({
+      title: '新对话',
+      create_artifact: preferences.autoCreateCanvas,
+    })
     await router.push('/')
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '新建对话失败')
   } finally {
     creatingChat.value = false
+  }
+}
+
+function handleThemeToggle() {
+  theme.toggle()
+  if (auth.isLoggedIn) {
+    void preferences.savePreferences({ theme_mode: theme.mode }).catch(() => {
+      // ignore background preference sync errors
+    })
   }
 }
 
@@ -354,6 +370,15 @@ watch(
   () => auth.effectiveIsAdmin,
   (isAdmin) => {
     if (isAdmin) scheduleWorkspacePrefetch()
+  },
+)
+
+watch(
+  () => chat.isStreaming,
+  (streaming, wasStreaming) => {
+    if (wasStreaming && !streaming) {
+      void invalidateWorkspaces()
+    }
   },
 )
 
@@ -754,36 +779,15 @@ onUnmounted(() => {
 
       <!-- Quota & Infra Card -->
       <div v-if="!sidebarCollapsed" class="shrink-0 space-y-2 border-t border-border p-2.5">
-        <div class="rounded-xl border border-border bg-card p-3 transition-colors duration-200">
-          <div class="mb-1.5 flex items-center justify-between text-[11.5px]">
-            <span class="font-medium text-foreground">本月 Token 配额</span>
-            <span class="tabular-nums text-muted-foreground">{{ quotaPercent }}%</span>
-          </div>
-          <Progress :model-value="quotaPercent" class="h-1.5" />
-          <div class="mt-2.5 flex items-center gap-2.5 text-[10.5px] text-muted-foreground">
-            <span class="flex items-center gap-1">
-              <span
-                class="size-1.5 rounded-full transition-colors duration-300"
-                :class="dbOnline ? 'bg-emerald-500' : 'bg-destructive'"
-              />
-              PostgreSQL
-            </span>
-            <span class="flex items-center gap-1">
-              <span
-                class="size-1.5 rounded-full transition-colors duration-300"
-                :class="redisOnline ? 'bg-emerald-500' : 'bg-destructive'"
-              />
-              Valkey
-            </span>
-            <span class="flex items-center gap-1">
-              <span
-                class="size-1.5 rounded-full transition-colors duration-300"
-                :class="workerOnline ? 'bg-emerald-500' : 'bg-amber-500'"
-              />
-              Taskiq
-            </span>
-          </div>
-        </div>
+        <SidebarStatusCard
+          :workspaces-payload="workspacesQuery.data.value ?? null"
+          :health="healthQuery.data.value ?? null"
+          :health-loading="healthQuery.isLoading.value"
+          :health-error="Boolean(healthQuery.error.value)"
+          :active-workspace-name="activeWorkspaceName"
+          @refresh="handleRefreshStatus"
+          @navigate="go"
+        />
 
         <button
           class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[13px] text-foreground/80 transition-all duration-150 hover:bg-accent/60 active:scale-[0.98]"
@@ -799,35 +803,20 @@ onUnmounted(() => {
             />
             系统设置
           </span>
-          <span class="text-[11px] text-muted-foreground">v2.5</span>
+          <span class="font-mono text-[11px] text-muted-foreground">{{ appVersionLabel }}</span>
         </button>
       </div>
       <div v-else class="flex shrink-0 flex-col items-center gap-2 border-t border-border py-2.5">
-        <Tooltip>
-          <TooltipTrigger as-child>
-            <div
-              class="flex cursor-default items-center gap-1 rounded-full border border-border/70 bg-card px-2 py-1.5"
-              aria-label="运行状态与配额"
-            >
-              <span
-                class="size-1.5 rounded-full transition-colors duration-300"
-                :class="dbOnline ? 'bg-emerald-500' : 'bg-destructive'"
-              />
-              <span
-                class="size-1.5 rounded-full transition-colors duration-300"
-                :class="redisOnline ? 'bg-emerald-500' : 'bg-destructive'"
-              />
-              <span
-                class="size-1.5 rounded-full transition-colors duration-300"
-                :class="workerOnline ? 'bg-emerald-500' : 'bg-amber-500'"
-              />
-            </div>
-          </TooltipTrigger>
-          <TooltipContent side="right" :side-offset="8">
-            本月配额 {{ quotaPercent }}% · PG {{ dbOnline ? '正常' : '异常' }} / Valkey
-            {{ redisOnline ? '正常' : '异常' }} / Taskiq {{ workerOnline ? '正常' : '异常' }}
-          </TooltipContent>
-        </Tooltip>
+        <SidebarStatusCard
+          collapsed
+          :workspaces-payload="workspacesQuery.data.value ?? null"
+          :health="healthQuery.data.value ?? null"
+          :health-loading="healthQuery.isLoading.value"
+          :health-error="Boolean(healthQuery.error.value)"
+          :active-workspace-name="activeWorkspaceName"
+          @refresh="handleRefreshStatus"
+          @navigate="go"
+        />
         <Tooltip>
           <TooltipTrigger as-child>
             <button
@@ -845,7 +834,9 @@ onUnmounted(() => {
               <Settings class="size-4" />
             </button>
           </TooltipTrigger>
-          <TooltipContent side="right" :side-offset="8">系统设置 · v2.5</TooltipContent>
+          <TooltipContent side="right" :side-offset="8">
+            系统设置 · {{ appVersionLabel }}
+          </TooltipContent>
         </Tooltip>
       </div>
     </aside>
@@ -927,7 +918,7 @@ onUnmounted(() => {
             size="icon-xs"
             class="text-muted-foreground"
             :aria-label="theme.isDark ? '切换浅色模式' : '切换深色模式'"
-            @click="theme.toggle()"
+            @click="handleThemeToggle"
           >
             <Transition name="icon-swap" mode="out-in">
               <Sun v-if="theme.isDark" key="sun" class="size-4" />

@@ -316,6 +316,16 @@ class FetchModelsRequest(BaseModel):
     provider: str = "openai"
     api_key: str = ""
     api_base: str = ""
+    type: str = "text"  # text | embedding
+
+
+class TestLlmRequest(BaseModel):
+    provider: str = ""
+    model: str = ""
+    api_key: str = ""
+    api_base: str = ""
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=16, le=128000)
 
 
 class EmbeddingModelActionRequest(BaseModel):
@@ -517,6 +527,17 @@ class AgentProfileUpdate(BaseModel):
     is_default: bool | None = None
 
 
+class UserSessionOut(BaseModel):
+    id: str
+    ip_address: str = ""
+    user_agent: str = ""
+    created_at: str
+    expires_at: str
+    is_revoked: bool = False
+    is_current: bool = False
+    status: str  # active | replaced | revoked | expired
+
+
 # ── Workspaces ────────────────────────────────────────────────────────────
 
 
@@ -524,7 +545,17 @@ class ActiveWorkspaceRequest(BaseModel):
     workspace_id: str = Field(..., min_length=1)
 
 
+class WorkspaceCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    slug: str | None = Field(default=None, max_length=80)
+    monthly_token_quota: int = Field(default=68_000_000, ge=100_000, le=1_000_000_000)
+    sso_conflict_enabled: bool = True
+    hitl_enforced: bool = True
+
+
 class WorkspaceSettingsUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    is_default: bool | None = None
     monthly_token_quota: int | None = Field(default=None, ge=100_000, le=1_000_000_000)
     sso_conflict_enabled: bool | None = None
     fernet_mask_enabled: bool | None = None

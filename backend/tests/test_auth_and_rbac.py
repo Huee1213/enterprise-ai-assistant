@@ -541,3 +541,126 @@ async def test_users_module_regression_guards(client: AsyncClient, db_session) -
     assert (
         await client.delete(f"/api/v1/users/{super_id}/facts/{fact.id}", headers=sub_hdr)
     ).status_code == 403
+
+
+async def test_personal_session_management_and_logout_revocation(client: AsyncClient) -> None:
+    admin_auth = await login_as(client)
+    hdr = {"Authorization": f"Bearer {admin_auth['access_token']}"}
+
+    # Create employee and perform two logins (second forced so we have 2 session rows)
+    create_resp = await client.post(
+        "/api/v1/users",
+        headers=hdr,
+        json={"username": "sess_user", "password": "Emp@123456", "display_name": "会话测试"},
+    )
+    assert create_resp.status_code in (200, 201)
+
+    first_login = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "sess_user", "password": "Emp@123456"},
+        headers={"User-Agent": "Mozilla/5.0 Chrome/129.0 Windows"},
+    )
+    assert first_login.status_code == 200
+
+    second_login = await client.post(
+        "/api/v1/auth/force-login",
+        json={"username": "sess_user", "password": "Emp@123456"},
+        headers={"User-Agent": "Mozilla/5.0 Safari/18.0 Macintosh"},
+    )
+    assert second_login.status_code == 200
+    tok2 = second_login.json()["access_token"]
+    hdr2 = {"Authorization": f"Bearer {tok2}"}
+
+    sess_resp = await client.get("/api/v1/auth/sessions", headers=hdr2)
+    assert sess_resp.status_code == 200
+    sessions = sess_resp.json()
+    assert len(sessions) >= 2
+    assert sum(1 for s in sessions if s["is_current"]) == 1
+    current_sess = next(s for s in sessions if s["is_current"])
+
+    # Revoke other sessions -> keeps current active
+    revoke_others = await client.post("/api/v1/auth/sessions/revoke-others", headers=hdr2)
+    assert revoke_others.status_code == 200
+    assert revoke_others.json()["revoked_count"] >= 1
+
+    still_ok = await client.get("/api/v1/auth/me", headers=hdr2)
+    assert still_ok.status_code == 200
+
+    # Revoking current session invalidates token immediately (401 SESSION_REVOKED)
+    del_cur = await client.delete(f"/api/v1/auth/sessions/{current_sess['id']}", headers=hdr2)
+    assert del_cur.status_code == 200
+    assert del_cur.json()["revoked_active"] is True
+
+    revoked_me = await client.get("/api/v1/auth/me", headers=hdr2)
+    assert revoked_me.status_code == 401
+    assert revoked_me.json()["code"] == "SESSION_REVOKED"
+
+    # Re-login and logout -> marks session row as revoked
+    third_login = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "sess_user", "password": "Emp@123456"},
+    )
+    assert third_login.status_code == 200
+    tok3 = third_login.json()["access_token"]
+    hdr3 = {"Authorization": f"Bearer {tok3}"}
+    assert (await client.post("/api/v1/auth/logout", headers=hdr3)).status_code == 200
+
+    fourth_login = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "sess_user", "password": "Emp@123456"},
+    )
+    assert fourth_login.status_code == 200
+    hdr4 = {"Authorization": f"Bearer {fourth_login.json()['access_token']}"}
+    after_logout_sessions = (await client.get("/api/v1/auth/sessions", headers=hdr4)).json()
+    assert sum(1 for s in after_logout_sessions if s["is_revoked"]) >= 2
+
+
+async def test_per_workspace_sso_conflict_policy(client: AsyncClient) -> None:
+    admin_auth = await login_as(client)
+    hdr = {"Authorization": f"Bearer {admin_auth['access_token']}"}
+
+    ws_resp = await client.post(
+        "/api/v1/workspaces",
+        headers=hdr,
+        json={
+            "name": "免互斥测试空间",
+            "slug": "no-sso-conflict",
+            "sso_conflict_enabled": False,
+        },
+    )
+    assert ws_resp.status_code == 200
+    ws_id = ws_resp.json()["id"]
+
+    await client.post(
+        "/api/v1/users",
+        headers=hdr,
+        json={"username": "sso_ws_emp", "password": "Emp@123456", "display_name": "SSO 测试"},
+    )
+    login1 = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "sso_ws_emp", "password": "Emp@123456"},
+    )
+    assert login1.status_code == 200
+    emp_hdr = {"Authorization": f"Bearer {login1.json()['access_token']}"}
+
+    # Default workspace has sso_conflict_enabled=True -> 409 conflict
+    conflict = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "sso_ws_emp", "password": "Emp@123456"},
+    )
+    assert conflict.status_code == 409
+
+    # Switch employee's active workspace to one with sso_conflict_enabled=False -> allowed without 409
+    sw = await client.post(
+        "/api/v1/workspaces/active",
+        headers=emp_hdr,
+        json={"workspace_id": ws_id},
+    )
+    assert sw.status_code == 200
+
+    login2 = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "sso_ws_emp", "password": "Emp@123456"},
+    )
+    assert login2.status_code == 200
+
