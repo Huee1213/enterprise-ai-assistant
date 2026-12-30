@@ -90,7 +90,7 @@
   - 主操作按钮：全宽圆角胶囊 `+ 新建对话`（`rounded-full bg-surface-pill`）。
   - 导航分组标签：`text-[11px] font-medium text-muted-foreground`，固定顺序：
     1. `创作`：智能问答（`/`）、提示词工作台（`/prompts`）、智能体编排（`/agents`）
-    2. `文件夹`：对话文件夹树（支持新建文件夹与关键字筛选，默认展开）
+    2. `文件夹`：Project-lite 对话文件夹树（`SidebarFoldersSection.vue`）——支持单色图标与 7 种低饱和微色点、置顶与拖拽排序、文件夹级默认模式/默认知识库/专属系统指令（新建对话自动继承，顶部 `+ 新建对话` 默认进入未归类）、筛选自动展开与隐藏空项、批量多选移动/归档/删除、折叠态持久化、未归类对话时间分组（`置顶 / 今天 / 近 7 天 / 更早`）、三策略保护删除弹窗、右侧归档抽屉、收起态快捷 `Popover` 及 `⌘K` 文件夹与跨对话消息正文检索
     3. `管理`（仅 `effectiveIsAdmin` 可见）：知识库存储、MCP 与连接器、用量与配额、日志与追踪、API 密钥、异步任务、成员与权限
     4. `优化`：评测中心（`/evaluations`）
   - 底部固定区：独立 `SidebarStatusCard`（展开态紧凑配额与状态卡 / 收起态药丸触发器，支持四态健康点消除假绿灯、角色自适应「空间 / 个人」双维度配额与 `80%`/`100%` 语义变色进度条、运行中异步任务脉冲角标、60s 可见性感知静默刷新；点击右侧弹出 `Popover` 诊断面板展示双维度配额明细、全部 6 项服务状态及按权限快捷跳转）+ 独立 `系统设置` 按钮（动态展示 `/health.version`）。
@@ -103,7 +103,7 @@
 - **系统设置（`SettingsView`）**：`mx-auto max-w-5xl px-6 py-6 sm:px-10 space-y-6`（桌面端 `lg:grid-cols-12` 左 3 列粘性分组导航 + 右 9 列内容区，移动端横向胶囊导航；按权限与视角分层展示，其中 `个人与账号` 分组面向全员提供「我的 API 密钥」受限自助管理页签）
 - **提示词中心（`PromptsHubView`）**：`mx-auto max-w-5xl px-6 py-8 sm:px-10 space-y-8`
 - **控制台列表与分析页**（`AgentBuilder`、`Documents`、`AdminMcp`、`UsageAnalytics`、`LogsTrace`、`ApiKeys`、`Batches`、`AdminUsers`、`Evaluations`）：`mx-auto max-w-6xl px-6 py-6 sm:px-10 space-y-6`；其中 `Documents` 提供三 Tab 知识库存储治理控制台（嵌入就绪与模型漂移横幅、4 张可点击联动 KPI 卡片、含健康点/部门标签/配额条/绑定徽章的知识库卡片网格与创建/编辑/成员权限/重算向量/重新切分/归档/删除保护弹窗；`文档列表` 支持多维筛选排序、拖拽多文件与文件夹批量上传、在线 Markdown/TXT 录入、SHA-256 去重、多选批量启停/重试/跨库移动/删除与右侧三 Tab 详情抽屉 `切片治理 / 原文与元数据 / 索引诊断`；`召回测试工坊` 支持跨库联合召回、模式/Top-K/权重/阈值/重排调节、关键词高亮、切片定位及一键沉淀评测集；`存储与索引健康` 展示磁盘统计、模型/维度分布、单库配额重索引与孤儿文件审计清理）；其中 `AdminMcp` 提供连接器治理控制台（顶部 `enable_mcp_tools` 关闭提示条、4 张可点击联动 KPI 卡片、搜索与状态/协议/分类筛选、批量健康巡检、连接器卡片含状态点/前缀冲突告警/微统计/Top 3 工具试跑入口，以及新建/编辑弹窗（含无密钥快捷模板、可视化 Fernet 脱敏鉴权头编辑器、前缀预览与保存前草稿探测）、右侧四 Tab 详情抽屉（`工具目录 / 资源与提示词 / 调用观测 / 连接与安全`）和基于 `input_schema` 的表单/JSON 在线工具试跑弹窗）；`UsageAnalytics` 提供三 Tab 用量与四层配额治理控制台（`用量总览 / 配额治理 / 成本与定价`、今日至 90 天时间窗、模型/模式/来源/部门全局筛选、周期环比 Delta 与月度 Run-rate 预测、4 类单色系 ECharts 趋势/分布/延迟/异常率图表、部门成本分摊与模型自定义定价目录、两步预览历史重算、CSV/JSON 导出及 `/logs` 一键下钻）；`Batches` 支持顶部可点击联动 KPI 卡片、可折叠 Worker 节点与队列诊断面板、多选批量操作栏与增强日志终端 Drawer（关键字/错误筛选、复制与 `.log` 导出）；`ApiKeys` 支持五态徽章、顶部可点击 KPI 联动筛选、空间/个人来源与 Scope 过滤、多选批量吊销/删除、平滑轮换弹窗与右侧可观测详情抽屉（单色系 ECharts 趋势图、调用与审计时间线、在线自检及 OpenAI SDK 代码片段）；`LogsTrace` 提供双 Tab 观测与审计控制台（顶部可点击联动 KPI 卡片、SSE 实时监听开关与增量提示、多维筛选排序分页、CSV/JSONL 导出、超管历史清理弹窗、可展开瀑布图与引用/审计关联抽屉、`request_id` 跨表溯源及追踪一键沉淀评测集闭环）。
-- **智能问答与画布（`ChatView`）**：无外边距全幅分栏（`SplitterGroup`），子工具栏 `h-10`，左聊天栏默认 `46%`（`min-size: 30`）、内文居中 `max-w-2xl`；右画布默认 `54%`（`min-size: 35`）、纸张卡片 `max-w-[740px] min-h-[600px] px-8 py-8`。`<SplitterGroup>` 须绑定 `:key="canvasOpen ? (canvasExpanded ? 'max' : 'split') : 'chat'"` 以确保打开时分栏比例立即生效。
+- **智能问答与画布（`ChatView`）**：无外边距全幅分栏（`SplitterGroup`），子工具栏 `h-10`（左侧含所属文件夹下拉切换胶囊、行内可编辑标题、置顶与消息数、「文件夹指令」Tooltip 轻徽标；右侧含文档画布开关及对话操作菜单）；空对话归属文件夹时展示克制单色上下文摘要卡片（描述、默认模式、关联知识库与专属指令入口）；左聊天栏默认 `46%`（`min-size: 30`）、内文居中 `max-w-2xl`；右画布默认 `54%`（`min-size: 35`）、纸张卡片 `max-w-[740px] min-h-[600px] px-8 py-8`。`<SplitterGroup>` 须绑定 `:key="canvasOpen ? (canvasExpanded ? 'max' : 'split') : 'chat'"` 以确保打开时分栏比例立即生效。
 - **Prompt Studio（`PromptStudioView`）**：全幅 `lg:grid-cols-12` 6/6 左右均分（左侧 CodeMirror 编辑器与温度/变量卡片，右侧 SSE 运行/Compare 面板）。
 
 ---

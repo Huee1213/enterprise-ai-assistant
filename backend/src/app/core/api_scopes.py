@@ -317,7 +317,8 @@ def resolve_route_policy(method: str, path: str) -> tuple[str, list[str]]:
         return ("require_all", ["chat:write", "knowledge:write"])
 
     if m == "GET" and (
-        _prefix_match(p, "/api/v1/chat/conversations")
+        p == "/api/v1/chat/search"
+        or _prefix_match(p, "/api/v1/chat/conversations")
         or _prefix_match(p, "/api/v1/folders")
         or _prefix_match(p, "/api/v1/artifacts")
     ):

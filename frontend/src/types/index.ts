@@ -94,6 +94,10 @@ export interface Conversation {
   kb_ids?: string[]
   folder_id?: string | null
   prompt_id?: string | null
+  is_pinned?: boolean
+  is_archived?: boolean
+  archived_at?: string | null
+  message_count?: number
   createdAt: Date
   updatedAt: Date
 }
@@ -131,6 +135,11 @@ export interface ConversationSummaryItem {
   title: string
   mode?: 'agent' | 'rag'
   kb_ids?: string[]
+  is_pinned?: boolean
+  is_archived?: boolean
+  archived_at?: string | null
+  message_count?: number
+  created_at?: string
   latest: string
 }
 
@@ -898,11 +907,68 @@ export interface PaginatedResponse<T> {
   items: T[]
 }
 
+export type FolderIconKey =
+  | 'folder'
+  | 'briefcase'
+  | 'code'
+  | 'book-open'
+  | 'database'
+  | 'sparkles'
+  | 'shield'
+  | 'layers'
+  | 'bookmark'
+  | 'flask'
+  | 'rocket'
+  | 'compass'
+
+export type FolderColorKey = 'neutral' | 'stone' | 'emerald' | 'sky' | 'amber' | 'violet' | 'rose'
+
+export type FolderDeleteMode = 'uncategorize' | 'move_to_folder' | 'delete_conversations'
+
+export type ConversationBulkAction = 'move' | 'archive' | 'unarchive' | 'pin' | 'unpin' | 'delete'
+
+export interface FolderUpsertPayload {
+  name: string
+  description?: string
+  icon?: FolderIconKey
+  color?: FolderColorKey
+  is_pinned?: boolean
+  sort_order?: number
+  default_mode?: 'agent' | 'rag' | null
+  default_kb_ids?: string[]
+  system_prompt?: string
+}
+
 export interface ConversationFolder {
   id: string
   name: string
+  description?: string
+  icon?: FolderIconKey
+  color?: FolderColorKey
+  is_pinned?: boolean
   sort_order: number
+  default_mode?: 'agent' | 'rag' | null
+  default_kb_ids?: string[]
+  system_prompt?: string
+  has_instructions?: boolean
+  conversation_count?: number
+  archived_count?: number
+  pinned_count?: number
+  latest_activity_at?: string | null
   created_at: string
+  updated_at: string
+}
+
+export interface ConversationSearchHit {
+  conversation_id: string
+  title: string
+  folder_id?: string | null
+  folder_name?: string
+  is_pinned: boolean
+  is_archived: boolean
+  match_type: 'title' | 'message'
+  snippet: string
+  matched_role?: string
   updated_at: string
 }
 

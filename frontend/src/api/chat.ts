@@ -104,11 +104,35 @@ export async function generateTitle(message: string): Promise<string> {
   return data.title
 }
 
-export async function fetchConversations(): Promise<ConversationSummaryItem[]> {
-  const { data } = await apiClient.get<{ conversations?: ConversationSummaryItem[] }>(
-    '/chat/conversations',
-  )
-  return data.conversations || []
+export interface ConversationListParams {
+  folder_id?: string
+  archived?: 'active' | 'archived' | 'all'
+  q?: string
+}
+
+export interface ConversationListPayload {
+  conversations: ConversationSummaryItem[]
+  archived_count: number
+}
+
+export async function fetchConversationListPayload(
+  params?: ConversationListParams,
+): Promise<ConversationListPayload> {
+  const { data } = await apiClient.get<{
+    conversations?: ConversationSummaryItem[]
+    archived_count?: number
+  }>('/chat/conversations', { params })
+  return {
+    conversations: data.conversations || [],
+    archived_count: Number(data.archived_count || 0),
+  }
+}
+
+export async function fetchConversations(
+  params?: ConversationListParams,
+): Promise<ConversationSummaryItem[]> {
+  const payload = await fetchConversationListPayload(params)
+  return payload.conversations
 }
 
 export async function fetchConversationMessages(convId: string): Promise<ConversationMessageDTO[]> {
@@ -124,6 +148,51 @@ export async function deleteConversation(convId: string): Promise<void> {
 
 export async function saveConversationTitle(convId: string, title: string): Promise<void> {
   await apiClient.put(`/chat/conversations/${convId}/title`, { title })
+}
+
+export async function updateConversationMeta(
+  convId: string,
+  patch: {
+    title?: string
+    folder_id?: string | null
+    is_pinned?: boolean
+    is_archived?: boolean
+    mode?: 'agent' | 'rag'
+    kb_ids?: string[]
+  },
+): Promise<ConversationSummaryItem> {
+  const { data } = await apiClient.patch<ConversationSummaryItem>(
+    `/chat/conversations/${convId}`,
+    patch,
+  )
+  return data
+}
+
+export async function bulkConversationAction(payload: {
+  conversation_ids: string[]
+  action: import('@/types').ConversationBulkAction
+  folder_id?: string | null
+}): Promise<{
+  status: string
+  action: import('@/types').ConversationBulkAction
+  affected: number
+  folder_id: string | null
+}> {
+  const { data } = await apiClient.post('/chat/conversations/bulk-action', payload)
+  return data
+}
+
+export async function searchConversationsGlobal(params: {
+  q: string
+  folder_id?: string
+  include_archived?: boolean
+  limit?: number
+}): Promise<import('@/types').ConversationSearchHit[]> {
+  const { data } = await apiClient.get<{ items?: import('@/types').ConversationSearchHit[] }>(
+    '/chat/search',
+    { params },
+  )
+  return data.items || []
 }
 
 export async function regenerateConversationTitle(convId: string): Promise<string> {

@@ -13,7 +13,7 @@ import structlog
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage, SystemMessage
-from sqlalchemy import delete, desc, select
+from sqlalchemy import delete, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent import graph as agent_graph
@@ -21,13 +21,22 @@ from app.agent.llm_factory import build_chat_model
 from app.api.deps import get_current_user
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal, get_db
-from app.core.exceptions import NotFoundError
-from app.models.chat import Artifact, ArtifactVersion, Conversation, Message
+from app.core.exceptions import BadRequestError, NotFoundError
+from app.models.chat import (
+    Artifact,
+    ArtifactVersion,
+    Conversation,
+    ConversationFolder,
+    ConversationSummary,
+    Message,
+)
 from app.models.knowledge import Document, KnowledgeBase
 from app.schemas import (
+    BulkConversationActionRequest,
     BulkDeleteConvsRequest,
     BulkDeleteMsgsRequest,
     ChatRequest,
+    ConversationUpdateRequest,
     CreateConversationRequest,
     MoveConversationFolderRequest,
     ResolveHitlRequest,
@@ -40,6 +49,7 @@ from app.services import (
     attachment_service,
     audit_service,
     config_service,
+    folder_service,
     memory_service,
     platform_service,
     retrieval_service,
@@ -56,6 +66,23 @@ def _sse(event: str, data: Any) -> str:
     return f"data: {json.dumps({'event': event, 'data': data}, ensure_ascii=False)}\n\n"
 
 
+def _serialize_conversation_summary(c: Conversation, message_count: int = 0) -> dict[str, Any]:
+    return {
+        "conversation_id": c.id,
+        "folder_id": c.folder_id,
+        "prompt_id": c.prompt_id,
+        "title": c.title,
+        "mode": c.mode,
+        "kb_ids": c.kb_ids if isinstance(c.kb_ids, list) else [],
+        "is_pinned": bool(c.is_pinned),
+        "is_archived": bool(c.is_archived),
+        "archived_at": c.archived_at.isoformat() if c.archived_at else None,
+        "message_count": int(message_count),
+        "created_at": c.created_at.isoformat() if c.created_at else "",
+        "latest": c.updated_at.isoformat() if c.updated_at else "",
+    }
+
+
 async def _apply_workspace_policies(
     db: AsyncSession, user_id: str, cfg: dict[str, Any]
 ) -> dict[str, Any]:
@@ -64,6 +91,21 @@ async def _apply_workspace_policies(
     out = dict(cfg)
     if ws.hitl_enforced:
         out["enable_hitl"] = True
+    return out
+
+
+async def _apply_folder_context(
+    db: AsyncSession, user_id: str, conv: Conversation, cfg: dict[str, Any]
+) -> dict[str, Any]:
+    """Inject folder-specific system instructions when the conversation belongs to a folder."""
+    if not conv.folder_id:
+        return cfg
+    folder = await folder_service.get_folder(db, conv.folder_id, user_id=user_id)
+    if not folder or not (folder.system_prompt or "").strip():
+        return cfg
+    out = dict(cfg)
+    out["folder_name"] = folder.name
+    out["folder_system_prompt"] = folder.system_prompt.strip()
     return out
 
 
@@ -77,6 +119,12 @@ async def _ensure_conversation(
     folder_id: str | None = None,
     prompt_id: str | None = None,
 ) -> Conversation:
+    clean_folder_id = (folder_id or "").strip() or None if folder_id is not None else None
+    if clean_folder_id:
+        folder = await folder_service.get_folder(db, clean_folder_id, user_id=user_id)
+        if not folder:
+            raise NotFoundError("目标文件夹不存在")
+
     conv_id = (conversation_id or "").strip() or str(uuid.uuid4())
     conv = (
         await db.execute(
@@ -86,8 +134,8 @@ async def _ensure_conversation(
     if conv:
         conv.mode = mode
         conv.kb_ids = kb_ids
-        if folder_id is not None:
-            conv.folder_id = folder_id
+        if clean_folder_id is not None:
+            conv.folder_id = clean_folder_id
         if prompt_id is not None:
             conv.prompt_id = prompt_id
         conv.updated_at = datetime.now(UTC)
@@ -96,7 +144,7 @@ async def _ensure_conversation(
     conv = Conversation(
         id=conv_id,
         user_id=user_id,
-        folder_id=folder_id,
+        folder_id=clean_folder_id,
         prompt_id=prompt_id,
         title="新对话",
         mode=mode,
@@ -203,6 +251,7 @@ async def chat_stream(
         folder_id=body.folder_id,
         prompt_id=body.prompt_id,
     )
+    cfg = await _apply_folder_context(db, user_id, conv, cfg)
     current_attachments = (
         await attachment_service.load_attachments(user_id, body.attachment_ids)
         if body.attachment_ids
@@ -260,6 +309,8 @@ async def chat_stream(
                 "model": cfg.get("llm_model", ""),
                 "mode": mode,
                 "kb_ids": allowed_kb_ids,
+                "folder_id": conv.folder_id,
+                "folder_instructions_applied": bool(cfg.get("folder_system_prompt")),
             },
         )
         summary: dict[str, Any] = {
@@ -610,7 +661,10 @@ async def chat_simple(
         conversation_id=body.conversation_id,
         mode=mode,
         kb_ids=allowed_kb_ids,
+        folder_id=body.folder_id,
+        prompt_id=body.prompt_id,
     )
+    cfg = await _apply_folder_context(db, user_id, conv, cfg)
     current_attachments = (
         await attachment_service.load_attachments(user_id, body.attachment_ids)
         if body.attachment_ids
@@ -789,31 +843,184 @@ async def get_suggestions(
     return {"suggestions": suggestions}
 
 
-@router.get("/conversations")
-async def list_conversations(
+def _extract_snippet(content: str, needle: str, max_len: int = 120) -> str:
+    text = (content or "").replace("\n", " ").strip()
+    if not text:
+        return ""
+    idx = text.lower().find(needle.lower())
+    if idx < 0:
+        return text[:max_len] + ("..." if len(text) > max_len else "")
+    half = max(20, (max_len - len(needle)) // 2)
+    start = max(0, idx - half)
+    end = min(len(text), idx + len(needle) + half)
+    prefix = "..." if start > 0 else ""
+    suffix = "..." if end < len(text) else ""
+    return f"{prefix}{text[start:end]}{suffix}"
+
+
+@router.get("/search")
+async def search_conversations(
+    q: str = Query(..., min_length=1, max_length=200),
+    folder_id: str | None = Query(None),
+    include_archived: bool = Query(False),
+    limit: int = Query(20, ge=1, le=50),
     current_user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    rows = (
+    needle = q.strip()
+    if not needle:
+        return {"items": []}
+    user_id = current_user["user_id"]
+    pattern = f"%{needle}%"
+
+    folders = (
+        await db.execute(
+            select(ConversationFolder.id, ConversationFolder.name).where(
+                ConversationFolder.user_id == user_id
+            )
+        )
+    ).all()
+    folder_name_map = {str(fid): str(fname) for fid, fname in folders}
+
+    conv_filters = [Conversation.user_id == user_id]
+    if not include_archived:
+        conv_filters.append(Conversation.is_archived.is_(False))
+    if folder_id == "__uncategorized":
+        conv_filters.append(Conversation.folder_id.is_(None))
+    elif folder_id:
+        conv_filters.append(Conversation.folder_id == folder_id)
+
+    title_rows = (
         await db.execute(
             select(Conversation)
-            .where(Conversation.user_id == current_user["user_id"])
-            .order_by(desc(Conversation.updated_at))
+            .where(*conv_filters, Conversation.title.ilike(pattern))
+            .order_by(desc(Conversation.is_pinned), desc(Conversation.updated_at))
+            .limit(limit)
         )
     ).scalars().all()
-    return {
-        "conversations": [
+
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for c in title_rows:
+        seen.add(c.id)
+        items.append(
             {
                 "conversation_id": c.id,
-                "folder_id": c.folder_id,
-                "prompt_id": c.prompt_id,
                 "title": c.title,
-                "mode": c.mode,
-                "kb_ids": c.kb_ids if isinstance(c.kb_ids, list) else [],
-                "latest": c.updated_at.isoformat() if c.updated_at else "",
+                "folder_id": c.folder_id,
+                "folder_name": folder_name_map.get(c.folder_id or "", "") if c.folder_id else "",
+                "is_pinned": bool(c.is_pinned),
+                "is_archived": bool(c.is_archived),
+                "match_type": "title",
+                "snippet": c.title,
+                "matched_role": "",
+                "updated_at": c.updated_at.isoformat() if c.updated_at else "",
             }
-            for c in rows
-        ]
+        )
+
+    if len(items) < limit:
+        msg_rows = (
+            await db.execute(
+                select(Message, Conversation)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(
+                    *conv_filters,
+                    Message.user_id == user_id,
+                    Message.content.ilike(pattern),
+                )
+                .order_by(desc(Conversation.updated_at), desc(Message.id))
+                .limit(limit * 4)
+            )
+        ).all()
+        for m, c in msg_rows:
+            if c.id in seen:
+                continue
+            seen.add(c.id)
+            items.append(
+                {
+                    "conversation_id": c.id,
+                    "title": c.title,
+                    "folder_id": c.folder_id,
+                    "folder_name": folder_name_map.get(c.folder_id or "", "")
+                    if c.folder_id
+                    else "",
+                    "is_pinned": bool(c.is_pinned),
+                    "is_archived": bool(c.is_archived),
+                    "match_type": "message",
+                    "snippet": _extract_snippet(m.content, needle),
+                    "matched_role": m.role,
+                    "updated_at": c.updated_at.isoformat() if c.updated_at else "",
+                }
+            )
+            if len(items) >= limit:
+                break
+
+    return {"items": items}
+
+
+@router.get("/conversations")
+async def list_conversations(
+    folder_id: str | None = Query(None),
+    archived: str = Query("active", pattern="^(active|archived|all)$"),
+    q: str = Query(""),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    user_id = current_user["user_id"]
+    stmt = select(Conversation).where(Conversation.user_id == user_id)
+    if archived == "active":
+        stmt = stmt.where(Conversation.is_archived.is_(False))
+    elif archived == "archived":
+        stmt = stmt.where(Conversation.is_archived.is_(True))
+
+    if folder_id == "__uncategorized":
+        stmt = stmt.where(Conversation.folder_id.is_(None))
+    elif folder_id:
+        stmt = stmt.where(Conversation.folder_id == folder_id)
+
+    needle = q.strip()
+    if needle:
+        pattern = f"%{needle}%"
+        msg_sub = (
+            select(Message.conversation_id)
+            .where(Message.user_id == user_id, Message.content.ilike(pattern))
+            .distinct()
+        )
+        stmt = stmt.where(or_(Conversation.title.ilike(pattern), Conversation.id.in_(msg_sub)))
+
+    rows = (
+        await db.execute(stmt.order_by(desc(Conversation.is_pinned), desc(Conversation.updated_at)))
+    ).scalars().all()
+
+    conv_ids = [c.id for c in rows]
+    msg_counts: dict[str, int] = {}
+    if conv_ids:
+        cnt_rows = (
+            await db.execute(
+                select(Message.conversation_id, func.count(Message.id))
+                .where(Message.user_id == user_id, Message.conversation_id.in_(conv_ids))
+                .group_by(Message.conversation_id)
+            )
+        ).all()
+        msg_counts = {str(cid): int(cnt or 0) for cid, cnt in cnt_rows}
+
+    archived_count = int(
+        (
+            await db.execute(
+                select(func.count(Conversation.id)).where(
+                    Conversation.user_id == user_id,
+                    Conversation.is_archived.is_(True),
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+
+    return {
+        "conversations": [
+            _serialize_conversation_summary(c, msg_counts.get(c.id, 0)) for c in rows
+        ],
+        "archived_count": archived_count,
     }
 
 
@@ -823,28 +1030,37 @@ async def create_conversation(
     current_user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    from app.models.chat import ConversationFolder
-
     user_id = current_user["user_id"]
-    folder_id = body.folder_id
-    if not folder_id:
-        first_folder = (
-            await db.execute(
-                select(ConversationFolder)
-                .where(ConversationFolder.user_id == user_id)
-                .order_by(ConversationFolder.sort_order.asc(), ConversationFolder.created_at.asc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        folder_id = first_folder.id if first_folder else None
+    clean_folder_id = (body.folder_id or "").strip() or None
+    folder: ConversationFolder | None = None
+    if clean_folder_id:
+        folder = await folder_service.get_folder(db, clean_folder_id, user_id=user_id)
+        if not folder:
+            raise NotFoundError("目标文件夹不存在")
+
+    if body.mode is not None:
+        resolved_mode = "rag" if body.mode == "rag" else "agent"
+    elif folder and folder.default_mode in ("agent", "rag"):
+        resolved_mode = folder.default_mode
+    else:
+        resolved_mode = "agent"
+
+    if body.kb_ids is not None:
+        resolved_kb_ids = list(body.kb_ids)
+    elif folder and isinstance(folder.default_kb_ids, list) and folder.default_kb_ids:
+        resolved_kb_ids = await retrieval_service.get_allowed_kb_ids(
+            db, current_user, list(folder.default_kb_ids), admin_bypass=False
+        )
+    else:
+        resolved_kb_ids = []
 
     conv = Conversation(
         id=str(uuid.uuid4()),
         user_id=user_id,
-        folder_id=folder_id,
+        folder_id=clean_folder_id,
         title=(body.title or "新对话").strip()[:200],
-        mode="rag" if body.mode == "rag" else "agent",
-        kb_ids=list(body.kb_ids or []),
+        mode=resolved_mode,
+        kb_ids=resolved_kb_ids,
     )
     db.add(conv)
     await db.flush()
@@ -880,14 +1096,100 @@ async def create_conversation(
 
     await db.commit()
     await db.refresh(conv)
+    return _serialize_conversation_summary(conv, 0)
+
+
+@router.post("/conversations/bulk-action")
+async def bulk_action_conversations(
+    body: BulkConversationActionRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    user_id = current_user["user_id"]
+    target_ids = [cid.strip() for cid in body.conversation_ids if cid and cid.strip()]
+    if not target_ids:
+        raise BadRequestError("请选择至少一个对话")
+
+    owned_ids = [
+        str(cid)
+        for cid in (
+            await db.execute(
+                select(Conversation.id).where(
+                    Conversation.user_id == user_id,
+                    Conversation.id.in_(target_ids),
+                )
+            )
+        ).scalars().all()
+    ]
+    if not owned_ids:
+        return {"status": "ok", "action": body.action, "affected": 0, "folder_id": body.folder_id}
+
+    now = datetime.now(UTC)
+    resolved_folder_id: str | None = None
+    if body.action == "move":
+        resolved_folder_id = (body.folder_id or "").strip() or None
+        if resolved_folder_id:
+            folder = await folder_service.get_folder(db, resolved_folder_id, user_id=user_id)
+            if not folder:
+                raise NotFoundError("目标文件夹不存在")
+        await db.execute(
+            update(Conversation)
+            .where(Conversation.user_id == user_id, Conversation.id.in_(owned_ids))
+            .values(folder_id=resolved_folder_id, updated_at=now)
+        )
+    elif body.action == "archive":
+        await db.execute(
+            update(Conversation)
+            .where(Conversation.user_id == user_id, Conversation.id.in_(owned_ids))
+            .values(is_archived=True, is_pinned=False, archived_at=now, updated_at=now)
+        )
+    elif body.action == "unarchive":
+        await db.execute(
+            update(Conversation)
+            .where(Conversation.user_id == user_id, Conversation.id.in_(owned_ids))
+            .values(is_archived=False, archived_at=None, updated_at=now)
+        )
+    elif body.action == "pin":
+        await db.execute(
+            update(Conversation)
+            .where(Conversation.user_id == user_id, Conversation.id.in_(owned_ids))
+            .values(is_pinned=True, updated_at=now)
+        )
+    elif body.action == "unpin":
+        await db.execute(
+            update(Conversation)
+            .where(Conversation.user_id == user_id, Conversation.id.in_(owned_ids))
+            .values(is_pinned=False, updated_at=now)
+        )
+    elif body.action == "delete":
+        await db.execute(
+            update(Artifact)
+            .where(Artifact.user_id == user_id, Artifact.conversation_id.in_(owned_ids))
+            .values(conversation_id=None)
+        )
+        await db.execute(
+            delete(Message).where(
+                Message.user_id == user_id, Message.conversation_id.in_(owned_ids)
+            )
+        )
+        await db.execute(
+            delete(ConversationSummary).where(
+                ConversationSummary.user_id == user_id,
+                ConversationSummary.conversation_id.in_(owned_ids),
+            )
+        )
+        await db.execute(
+            delete(Conversation).where(
+                Conversation.user_id == user_id, Conversation.id.in_(owned_ids)
+            )
+        )
+
+    await db.commit()
     return {
-        "conversation_id": conv.id,
-        "folder_id": conv.folder_id,
-        "prompt_id": conv.prompt_id,
-        "title": conv.title,
-        "mode": conv.mode,
-        "kb_ids": conv.kb_ids if isinstance(conv.kb_ids, list) else [],
-        "latest": conv.updated_at.isoformat() if conv.updated_at else "",
+        "status": "ok",
+        "action": body.action,
+        "affected": len(owned_ids),
+        "folder_id": resolved_folder_id if body.action == "move" else None,
     }
 
 
@@ -921,6 +1223,71 @@ async def resolve_message_hitl(
         request=request,
     )
     return {"id": msg.id, "hitl": msg.hitl}
+
+
+@router.patch("/conversations/{conv_id}")
+async def patch_conversation(
+    conv_id: str,
+    body: ConversationUpdateRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    user_id = current_user["user_id"]
+    conv = (
+        await db.execute(
+            select(Conversation).where(Conversation.id == conv_id, Conversation.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    if not conv:
+        raise NotFoundError("对话不存在")
+
+    updates = body.model_dump(exclude_unset=True)
+    if "title" in updates and updates["title"] is not None:
+        clean_title = str(updates["title"]).strip()[:200]
+        if not clean_title:
+            raise BadRequestError("对话标题不能为空")
+        conv.title = clean_title
+    if "folder_id" in updates:
+        raw_fid = updates["folder_id"]
+        clean_fid = (str(raw_fid).strip() or None) if raw_fid is not None else None
+        if clean_fid:
+            folder = await folder_service.get_folder(db, clean_fid, user_id=user_id)
+            if not folder:
+                raise NotFoundError("目标文件夹不存在")
+        conv.folder_id = clean_fid
+    if "is_pinned" in updates and updates["is_pinned"] is not None:
+        conv.is_pinned = bool(updates["is_pinned"])
+    if "is_archived" in updates and updates["is_archived"] is not None:
+        next_archived = bool(updates["is_archived"])
+        conv.is_archived = next_archived
+        if next_archived:
+            conv.archived_at = datetime.now(UTC)
+            conv.is_pinned = False
+        else:
+            conv.archived_at = None
+    if "mode" in updates and updates["mode"] is not None:
+        mode_val = str(updates["mode"]).strip().lower()
+        if mode_val not in ("agent", "rag"):
+            raise BadRequestError("不支持的对话模式")
+        conv.mode = mode_val
+    if "kb_ids" in updates and updates["kb_ids"] is not None:
+        conv.kb_ids = [str(k).strip() for k in updates["kb_ids"] if str(k).strip()]
+
+    conv.updated_at = datetime.now(UTC)
+    await db.commit()
+    await db.refresh(conv)
+    msg_count = int(
+        (
+            await db.execute(
+                select(func.count(Message.id)).where(
+                    Message.user_id == user_id,
+                    Message.conversation_id == conv.id,
+                )
+            )
+        ).scalar_one()
+        or 0
+    )
+    return _serialize_conversation_summary(conv, msg_count)
 
 
 @router.put("/conversations/{conv_id}/folder")
@@ -964,6 +1331,9 @@ async def get_conversation_messages(
         "title": conv.title,
         "mode": conv.mode,
         "kb_ids": conv.kb_ids if isinstance(conv.kb_ids, list) else [],
+        "is_pinned": bool(conv.is_pinned),
+        "is_archived": bool(conv.is_archived),
+        "archived_at": conv.archived_at.isoformat() if conv.archived_at else None,
         "messages": [
             {
                 "id": m.id,
@@ -971,8 +1341,12 @@ async def get_conversation_messages(
                 "model": m.model or "",
                 "content": m.content,
                 "reasoning": m.reasoning,
-                "sources": [] if m.role == "user" else (m.sources if isinstance(m.sources, list) else []),
-                "attachments": (m.sources if isinstance(m.sources, list) else []) if m.role == "user" else [],
+                "sources": []
+                if m.role == "user"
+                else (m.sources if isinstance(m.sources, list) else []),
+                "attachments": (m.sources if isinstance(m.sources, list) else [])
+                if m.role == "user"
+                else [],
                 "steps": m.steps if isinstance(m.steps, list) else [],
                 "hitl": m.hitl if isinstance(m.hitl, dict) else None,
                 "usage": m.usage if isinstance(m.usage, dict) else {},

@@ -3,18 +3,27 @@ import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch 
 import { toast } from 'vue-sonner'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
 import {
+  Archive,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
   Database,
   Download,
   FileText,
   History,
   Image as ImageIcon,
+  Inbox,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
+  Pencil,
+  Pin,
+  PinOff,
   Save,
+  Settings2,
   ShieldAlert,
   Sparkles,
+  Trash2,
   X,
   XCircle,
 } from '@lucide/vue'
@@ -31,10 +40,14 @@ import {
 } from '@/api/artifacts'
 import { deleteChatAttachment, parseChatAttachments } from '@/api/chat'
 import { useKnowledgeBasesQuery } from '@/queries/documents'
+import { useFoldersQuery, useInvalidateFolders } from '@/queries/folders'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { handleMarkdownCopyClick, renderMarkdown } from '@/utils/markdown'
 import { filterUploadFiles, SUPPORTED_FORMAT_HINT, UPLOAD_BATCH_SIZE } from '@/utils/upload'
-import type { CanvasArtifact, ChatAttachmentItem, Source } from '@/types'
+import type { CanvasArtifact, ChatAttachmentItem, ConversationFolder, Source } from '@/types'
+import { resolveFolderColorDot, resolveFolderIcon } from '@/components/folders/folderMeta'
+import FolderFormDialog from '@/components/folders/FolderFormDialog.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import ChatInput, { type UploadedItemSummary } from '@/components/chat/ChatInput.vue'
 import CanvasTiptapEditor from '@/components/editors/CanvasTiptapEditor.vue'
 import { Button } from '@/components/ui/button'
@@ -42,6 +55,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import {
@@ -51,15 +65,19 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 type CanvasMotion = 'idle' | 'opening' | 'closing' | 'closing-max' | 'expanding' | 'restoring'
 
 const chat = useChatStore()
 const preferences = usePreferencesStore()
 const kbQuery = useKnowledgeBasesQuery(false)
+const foldersQuery = useFoldersQuery(true)
+const invalidateFolders = useInvalidateFolders()
 const scrollRef = useTemplateRef<HTMLDivElement>('scrollRef')
 const chatPanelRef = useTemplateRef<{ getSize?: () => number }>('chatPanelRef')
 const canvasPanelRef = useTemplateRef<{ getSize?: () => number }>('canvasPanelRef')
+const titleInputRef = useTemplateRef<HTMLInputElement>('titleInputRef')
 
 const canvasOpen = ref(false)
 const canvasExpanded = ref(false)
@@ -79,12 +97,32 @@ const uploadedItems = ref<UploadedItemSummary[]>([])
 const pendingAttachments = ref<ChatAttachmentItem[]>([])
 const expandedReasoning = ref<Record<string, boolean>>({})
 const expandedSteps = ref<Record<string, boolean>>({})
+const editingTitle = ref(false)
+const draftConvTitle = ref('')
+const regeneratingTitle = ref(false)
+const folderFormOpen = ref(false)
+const editingFolderTarget = ref<ConversationFolder | null>(null)
+const deleteConfirmOpen = ref(false)
+const deletingConv = ref(false)
+let titleComposing = false
 let artifactLoadSeq = 0
 let canvasMotionTimer: ReturnType<typeof setTimeout> | null = null
 let paperPulseTimer: ReturnType<typeof setTimeout> | null = null
 
 const conv = computed(() => chat.activeConversation)
 const knowledgeBases = computed(() => kbQuery.data.value ?? [])
+const folders = computed(() => foldersQuery.data.value ?? [])
+const activeFolder = computed<ConversationFolder | null>(() => {
+  const fid = conv.value?.folder_id
+  if (!fid) return null
+  return folders.value.find((f) => f.id === fid) ?? null
+})
+const activeFolderKbNames = computed(() => {
+  const ids = activeFolder.value?.default_kb_ids ?? []
+  if (!ids.length) return []
+  const map = new Map(knowledgeBases.value.map((k) => [k.id, k.name]))
+  return ids.map((id) => map.get(id)).filter((n): n is string => Boolean(n))
+})
 const splitterMotionStyle = computed(() => ({
   '--chat-from': String(chatFlexFrom.value),
   '--canvas-from': String(canvasFlexFrom.value),
@@ -623,24 +661,263 @@ async function handleSaveToKb(kbId: string, kbName: string) {
     toast.error(err instanceof Error ? err.message : '存入知识库失败')
   }
 }
+async function startTitleEdit() {
+  if (!conv.value) return
+  draftConvTitle.value = conv.value.title
+  editingTitle.value = true
+  await nextTick()
+  titleInputRef.value?.focus()
+  titleInputRef.value?.select()
+}
+
+function cancelTitleEdit() {
+  editingTitle.value = false
+}
+
+function handleTitleCompositionStart() {
+  titleComposing = true
+}
+
+function handleTitleCompositionEnd() {
+  titleComposing = false
+}
+
+function handleTitleKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229 || titleComposing) return
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    void commitTitleEdit()
+  } else if (event.key === 'Escape') {
+    event.preventDefault()
+    cancelTitleEdit()
+  }
+}
+
+async function commitTitleEdit() {
+  if (!editingTitle.value) return
+  const target = conv.value
+  const next = draftConvTitle.value.trim()
+  editingTitle.value = false
+  if (!target || !next || next === target.title) return
+  try {
+    await chat.renameConversation(target.id, next)
+    toast.success('已更新对话标题')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '重命名失败')
+  }
+}
+
+async function handleMoveActiveConv(folderId: string | null) {
+  if (!conv.value || conv.value.folder_id === folderId) return
+  try {
+    await chat.moveConversation(conv.value.id, folderId)
+    await invalidateFolders()
+    toast.success(folderId ? '已切换至目标文件夹' : '已移至未归类对话')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '移动对话失败')
+  }
+}
+
+function openActiveFolderSettings() {
+  if (!activeFolder.value) return
+  editingFolderTarget.value = activeFolder.value
+  folderFormOpen.value = true
+}
+
+async function handleToggleActivePin() {
+  if (!conv.value) return
+  try {
+    const pinned = await chat.togglePinConversation(conv.value.id)
+    toast.success(pinned ? '已置顶对话' : '已取消置顶')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '操作失败')
+  }
+}
+
+async function handleRegenerateActiveTitle() {
+  if (!conv.value || regeneratingTitle.value) return
+  regeneratingTitle.value = true
+  try {
+    const next = await chat.regenerateTitle(conv.value.id)
+    toast.success(`已更新标题：${next}`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '生成标题失败')
+  } finally {
+    regeneratingTitle.value = false
+  }
+}
+
+async function handleArchiveActiveConv() {
+  if (!conv.value) return
+  try {
+    await chat.archiveConversation(conv.value.id)
+    await invalidateFolders()
+    toast.success('已归档对话')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '归档失败')
+  }
+}
+
+function requestDeleteActiveConv() {
+  if (!conv.value) return
+  deleteConfirmOpen.value = true
+}
+
+function cancelDeleteActiveConv() {
+  if (!deletingConv.value) deleteConfirmOpen.value = false
+}
+
+async function confirmDeleteActiveConv() {
+  if (!conv.value || deletingConv.value) return
+  deletingConv.value = true
+  try {
+    await chat.deleteConversation(conv.value.id)
+    await invalidateFolders()
+    toast.success('已删除对话')
+    deleteConfirmOpen.value = false
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '删除失败')
+  } finally {
+    deletingConv.value = false
+  }
+}
+
+watch(
+  () => chat.activeConversationId,
+  () => {
+    editingTitle.value = false
+  },
+)
 </script>
 
 <template>
   <div class="flex h-full flex-col bg-background">
     <!-- Sub-toolbar -->
-    <div class="flex h-10 shrink-0 items-center justify-between border-b border-border/60 px-5">
+    <div
+      class="flex h-10 shrink-0 items-center justify-between gap-3 border-b border-border/60 px-5"
+    >
       <div class="flex min-w-0 items-center gap-2">
-        <span class="truncate text-xs font-medium text-muted-foreground">
-          {{ conv?.title || '新对话' }}
-        </span>
+        <!-- Folder Switcher Pill -->
+        <DropdownMenu v-if="conv">
+          <DropdownMenuTrigger as-child>
+            <button
+              type="button"
+              class="inline-flex h-6 max-w-[160px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/80 bg-surface-subtle px-2.5 text-[11.5px] text-foreground/85 transition-colors hover:bg-accent"
+            >
+              <template v-if="activeFolder">
+                <span
+                  class="size-1.5 shrink-0 rounded-full"
+                  :class="resolveFolderColorDot(activeFolder.color)"
+                />
+                <component
+                  :is="resolveFolderIcon(activeFolder.icon)"
+                  class="size-3 shrink-0 text-muted-foreground"
+                />
+                <span class="truncate">{{ activeFolder.name }}</span>
+              </template>
+              <template v-else>
+                <Inbox class="size-3 shrink-0 text-muted-foreground" />
+                <span>未归类</span>
+              </template>
+              <ChevronDown class="size-3 shrink-0 text-muted-foreground" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" class="max-h-64 w-52 overflow-y-auto">
+            <DropdownMenuItem
+              class="cursor-pointer gap-2 text-xs"
+              :disabled="!conv.folder_id"
+              @click="handleMoveActiveConv(null)"
+            >
+              <Inbox class="size-3.5 text-muted-foreground" />
+              未归类对话
+            </DropdownMenuItem>
+            <DropdownMenuSeparator v-if="folders.length" />
+            <DropdownMenuItem
+              v-for="f in folders"
+              :key="f.id"
+              class="cursor-pointer gap-2 text-xs"
+              :disabled="conv.folder_id === f.id"
+              @click="handleMoveActiveConv(f.id)"
+            >
+              <span
+                class="size-1.5 shrink-0 rounded-full"
+                :class="resolveFolderColorDot(f.color)"
+              />
+              <component
+                :is="resolveFolderIcon(f.icon)"
+                class="size-3.5 shrink-0 text-muted-foreground"
+              />
+              <span class="truncate">{{ f.name }}</span>
+            </DropdownMenuItem>
+            <template v-if="activeFolder">
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                class="cursor-pointer gap-2 text-xs"
+                @click="openActiveFolderSettings"
+              >
+                <Settings2 class="size-3.5 text-muted-foreground" />
+                编辑文件夹上下文
+              </DropdownMenuItem>
+            </template>
+          </DropdownMenuContent>
+        </DropdownMenu>
+
+        <span v-if="conv" class="text-xs text-muted-foreground/50">/</span>
+
+        <!-- Inline Editable Conversation Title -->
+        <input
+          v-if="editingTitle"
+          ref="titleInputRef"
+          v-model="draftConvTitle"
+          type="text"
+          maxlength="200"
+          class="h-6 w-48 max-w-full rounded-md border border-foreground/40 bg-background px-2 text-xs font-medium text-foreground outline-none focus:ring-2 focus:ring-ring/20"
+          @compositionstart="handleTitleCompositionStart"
+          @compositionend="handleTitleCompositionEnd"
+          @keydown="handleTitleKeydown"
+          @blur="commitTitleEdit"
+        />
+        <button
+          v-else
+          type="button"
+          class="inline-flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors"
+          :class="conv ? 'cursor-pointer hover:bg-accent/60 hover:text-foreground' : ''"
+          :title="conv ? '点击重命名对话' : ''"
+          @click="startTitleEdit"
+        >
+          <Pin v-if="conv?.is_pinned" class="size-3 shrink-0 text-muted-foreground" />
+          <span class="truncate">{{ conv?.title || '新对话' }}</span>
+        </button>
+
         <span
           v-if="conv?.messages.length"
-          class="rounded-full bg-surface-pill px-2 py-0.5 text-[10.5px] tabular-nums text-muted-foreground"
+          class="hidden shrink-0 rounded-full bg-surface-pill px-2 py-0.5 text-[10.5px] tabular-nums text-muted-foreground sm:inline-flex"
         >
           {{ conv.messages.length }} 条消息
         </span>
+
+        <!-- Active Folder Instructions Indicator -->
+        <Tooltip v-if="activeFolder?.has_instructions">
+          <TooltipTrigger as-child>
+            <button
+              type="button"
+              class="hidden shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border/80 bg-surface-subtle px-2 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:inline-flex"
+              @click="openActiveFolderSettings"
+            >
+              <Sparkles class="size-2.5" />
+              文件夹指令
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom" class="max-w-xs text-xs leading-relaxed">
+            <p class="font-medium">「{{ activeFolder.name }}」专属指令生效中</p>
+            <p class="mt-1 line-clamp-4 text-muted-foreground">
+              {{ activeFolder.system_prompt }}
+            </p>
+          </TooltipContent>
+        </Tooltip>
       </div>
-      <div class="flex items-center gap-1.5">
+
+      <div class="flex shrink-0 items-center gap-1">
         <Button
           variant="ghost"
           size="xs"
@@ -660,6 +937,58 @@ async function handleSaveToKb(kbId: string, kbName: string) {
             </span>
           </Transition>
         </Button>
+
+        <DropdownMenu v-if="conv">
+          <DropdownMenuTrigger as-child>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label="当前对话操作"
+              class="text-muted-foreground"
+            >
+              <MoreHorizontal class="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" class="w-44">
+            <DropdownMenuItem class="cursor-pointer gap-2 text-xs" @click="handleToggleActivePin">
+              <PinOff v-if="conv.is_pinned" class="size-3.5" />
+              <Pin v-else class="size-3.5" />
+              {{ conv.is_pinned ? '取消置顶' : '置顶对话' }}
+            </DropdownMenuItem>
+            <DropdownMenuItem class="cursor-pointer gap-2 text-xs" @click="startTitleEdit">
+              <Pencil class="size-3.5" />
+              重命名
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              class="cursor-pointer gap-2 text-xs"
+              :disabled="regeneratingTitle"
+              @click="handleRegenerateActiveTitle"
+            >
+              <Sparkles class="size-3.5" />
+              AI 重新生成标题
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              v-if="activeFolder"
+              class="cursor-pointer gap-2 text-xs"
+              @click="openActiveFolderSettings"
+            >
+              <Settings2 class="size-3.5" />
+              编辑文件夹上下文
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem class="cursor-pointer gap-2 text-xs" @click="handleArchiveActiveConv">
+              <Archive class="size-3.5" />
+              归档对话
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              class="cursor-pointer gap-2 text-xs text-destructive focus:text-destructive"
+              @click="requestDeleteActiveConv"
+            >
+              <Trash2 class="size-3.5" />
+              删除对话
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
     </div>
 
@@ -688,15 +1017,95 @@ async function handleSaveToKb(kbId: string, kbName: string) {
                   class="flex flex-col items-center justify-center py-20 text-center"
                   :class="canvasMotion === 'idle' ? 'animate-fade-in-up' : ''"
                 >
-                  <div
-                    class="mb-4 flex size-12 items-center justify-center rounded-2xl bg-surface-pill"
-                  >
-                    <Sparkles class="size-5 text-foreground" />
-                  </div>
-                  <h2 class="text-lg font-semibold tracking-tight">企业 AI 知识助手</h2>
-                  <p class="mt-1.5 max-w-sm text-xs text-muted-foreground">
-                    输入问题体验混合检索引用、人工审批拦截与右侧协作文档画布。
-                  </p>
+                  <template v-if="activeFolder">
+                    <div
+                      class="w-full max-w-md rounded-2xl border border-border bg-surface-subtle p-5 text-left"
+                    >
+                      <div class="flex items-start justify-between gap-3">
+                        <div class="flex min-w-0 items-center gap-2.5">
+                          <div
+                            class="flex size-9 shrink-0 items-center justify-center rounded-xl border border-border bg-background"
+                          >
+                            <component
+                              :is="resolveFolderIcon(activeFolder.icon)"
+                              class="size-4 text-foreground"
+                            />
+                          </div>
+                          <div class="min-w-0">
+                            <div class="flex items-center gap-1.5">
+                              <span
+                                class="size-2 shrink-0 rounded-full"
+                                :class="resolveFolderColorDot(activeFolder.color)"
+                              />
+                              <h2 class="truncate text-sm font-semibold text-foreground">
+                                {{ activeFolder.name }}
+                              </h2>
+                            </div>
+                            <p class="mt-0.5 truncate text-xs text-muted-foreground">
+                              {{
+                                activeFolder.description || '已按文件夹组织上下文，直接开始提问。'
+                              }}
+                            </p>
+                          </div>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          class="shrink-0 gap-1 rounded-full text-[11.5px] text-muted-foreground"
+                          @click="openActiveFolderSettings"
+                        >
+                          <Settings2 class="size-3" />
+                          配置
+                        </Button>
+                      </div>
+
+                      <div class="mt-4 flex flex-wrap gap-1.5">
+                        <span
+                          class="rounded-full border border-border bg-background px-2.5 py-0.5 text-[11px] text-muted-foreground"
+                        >
+                          默认模式：{{
+                            activeFolder.default_mode === 'rag'
+                              ? 'RAG 检索'
+                              : activeFolder.default_mode === 'agent'
+                                ? 'Agent'
+                                : '沿用全局'
+                          }}
+                        </span>
+                        <span
+                          v-if="activeFolderKbNames.length"
+                          class="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-0.5 text-[11px] text-muted-foreground"
+                        >
+                          <Database class="size-2.5" />
+                          {{ activeFolderKbNames.join('、') }}
+                        </span>
+                        <span
+                          v-if="activeFolder.has_instructions"
+                          class="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-0.5 text-[11px] text-foreground/85"
+                        >
+                          <Sparkles class="size-2.5" />
+                          已启用专属系统指令
+                        </span>
+                      </div>
+
+                      <p
+                        v-if="activeFolder.has_instructions"
+                        class="mt-3 line-clamp-2 rounded-xl bg-background/80 px-3 py-2 text-[11.5px] leading-relaxed text-muted-foreground"
+                      >
+                        {{ activeFolder.system_prompt }}
+                      </p>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div
+                      class="mb-4 flex size-12 items-center justify-center rounded-2xl bg-surface-pill"
+                    >
+                      <Sparkles class="size-5 text-foreground" />
+                    </div>
+                    <h2 class="text-lg font-semibold tracking-tight">企业 AI 知识助手</h2>
+                    <p class="mt-1.5 max-w-sm text-xs text-muted-foreground">
+                      输入问题体验混合检索引用、人工审批拦截与右侧协作文档画布。
+                    </p>
+                  </template>
                 </div>
 
                 <TransitionGroup
@@ -1181,5 +1590,18 @@ async function handleSaveToKb(kbId: string, kbName: string) {
         </div>
       </SheetContent>
     </Sheet>
+
+    <FolderFormDialog v-model:open="folderFormOpen" :folder="editingFolderTarget" />
+
+    <ConfirmDialog
+      :open="deleteConfirmOpen"
+      title="删除对话"
+      :message="`确定删除对话「${conv?.title ?? ''}」吗？相关历史消息将被清空且无法恢复。`"
+      confirm-text="确认删除"
+      destructive
+      :loading="deletingConv"
+      @confirm="confirmDeleteActiveConv"
+      @cancel="cancelDeleteActiveConv"
+    />
   </div>
 </template>

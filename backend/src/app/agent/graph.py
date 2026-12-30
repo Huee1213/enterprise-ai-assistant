@@ -95,6 +95,15 @@ def _build_system_prompt(
         "你是企业 AI 知识助手。优先依据知识库回答并标注引用来源，简洁准确。"
     )
     parts = [base]
+    folder_prompt = str(cfg.get("folder_system_prompt") or "").strip()
+    if folder_prompt:
+        folder_name = str(cfg.get("folder_name") or "").strip()
+        heading = (
+            f"【当前对话文件夹「{folder_name}」专属指令】"
+            if folder_name
+            else "【当前对话文件夹专属指令】"
+        )
+        parts.append(f"{heading}\n{folder_prompt}")
     if has_attachments:
         parts.append(
             "用户上传了临时对话附件（文件或文件夹，不写入企业知识库）。"

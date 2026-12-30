@@ -4,7 +4,9 @@ import type {
   ApprovalPayload,
   ChatAttachmentItem,
   Conversation,
+  ConversationBulkAction,
   ConversationSummaryItem,
+  FolderDeleteMode,
   Message,
   SSEEvent,
   TokenUsage,
@@ -15,9 +17,13 @@ import {
   resumeChatStream,
   generateTitle,
   fetchConversations,
+  fetchConversationListPayload,
   fetchConversationMessages,
   deleteConversation as apiDeleteConv,
   saveConversationTitle,
+  updateConversationMeta,
+  bulkConversationAction,
+  regenerateConversationTitle,
   bulkDeleteMessages as apiBulkDeleteMsgs,
   deleteMessagesFrom,
   resolveMessageHitl as apiResolveMessageHitl,
@@ -31,6 +37,7 @@ function generateId(): string {
 export const useChatStore = defineStore('chat', () => {
   const conversations = ref<Conversation[]>([])
   const activeConversationId = ref<string | null>(null)
+  const archivedCount = ref(0)
   const isStreaming = ref(false)
   const streamingConversationId = ref<string | null>(null)
   const streamingMessageId = ref<string | null>(null)
@@ -51,6 +58,24 @@ export const useChatStore = defineStore('chat', () => {
 
   function findConversation(convId: string): Conversation | undefined {
     return conversations.value.find((c) => c.id === convId)
+  }
+
+  function sortConversations() {
+    conversations.value.sort((a, b) => {
+      const pinDiff = Number(Boolean(b.is_pinned)) - Number(Boolean(a.is_pinned))
+      if (pinDiff !== 0) return pinDiff
+      return b.updatedAt.getTime() - a.updatedAt.getTime()
+    })
+  }
+
+  function syncComposerFromConversation(conv: Conversation | null | undefined) {
+    if (!conv) return
+    if (conv.mode === 'agent' || conv.mode === 'rag') {
+      useAgentMode.value = conv.mode === 'agent'
+    }
+    if (Array.isArray(conv.kb_ids)) {
+      selectedKbIds.value = [...conv.kb_ids]
+    }
   }
 
   function updateMessageById(
@@ -80,6 +105,10 @@ export const useChatStore = defineStore('chat', () => {
       messages: [],
       mode: useAgentMode.value ? 'agent' : 'rag',
       kb_ids: [...selectedKbIds.value],
+      folder_id: null,
+      is_pinned: false,
+      is_archived: false,
+      message_count: 0,
       createdAt: new Date(),
       updatedAt: new Date(),
     })
@@ -87,18 +116,22 @@ export const useChatStore = defineStore('chat', () => {
     return id
   }
 
-  function mergeServerConvs(serverConvs: ConversationSummaryItem[]) {
+  function mergeServerConvs(serverConvs: ConversationSummaryItem[], reconcile = false) {
+    const serverIds = new Set(serverConvs.map((sc) => sc.conversation_id))
     for (const sc of serverConvs) {
       const existing = findConversation(sc.conversation_id)
       if (existing) {
         existing.updatedAt = new Date(sc.latest)
-        if (sc.title && sc.title !== '新对话') {
-          existing.title = sc.title
-        }
+        if (sc.created_at) existing.createdAt = new Date(sc.created_at)
+        if (sc.title) existing.title = sc.title
         if (sc.mode) existing.mode = sc.mode
         if (Array.isArray(sc.kb_ids)) existing.kb_ids = sc.kb_ids
         if (sc.folder_id !== undefined) existing.folder_id = sc.folder_id
         if (sc.prompt_id !== undefined) existing.prompt_id = sc.prompt_id
+        if (sc.is_pinned !== undefined) existing.is_pinned = Boolean(sc.is_pinned)
+        if (sc.is_archived !== undefined) existing.is_archived = Boolean(sc.is_archived)
+        if (sc.archived_at !== undefined) existing.archived_at = sc.archived_at
+        if (sc.message_count !== undefined) existing.message_count = sc.message_count
       } else {
         conversations.value.push({
           id: sc.conversation_id,
@@ -108,9 +141,25 @@ export const useChatStore = defineStore('chat', () => {
           messages: [],
           mode: sc.mode,
           kb_ids: Array.isArray(sc.kb_ids) ? sc.kb_ids : [],
-          createdAt: new Date(sc.latest),
+          is_pinned: Boolean(sc.is_pinned),
+          is_archived: Boolean(sc.is_archived),
+          archived_at: sc.archived_at ?? null,
+          message_count: sc.message_count ?? 0,
+          createdAt: sc.created_at ? new Date(sc.created_at) : new Date(sc.latest),
           updatedAt: new Date(sc.latest),
         })
+      }
+    }
+    if (reconcile) {
+      const keepStreamingId = streamingConversationId.value
+      conversations.value = conversations.value.filter(
+        (c) => serverIds.has(c.id) || c.id === keepStreamingId,
+      )
+      if (
+        activeConversationId.value &&
+        !conversations.value.some((c) => c.id === activeConversationId.value)
+      ) {
+        activeConversationId.value = conversations.value[0]?.id || null
       }
     }
   }
@@ -119,9 +168,16 @@ export const useChatStore = defineStore('chat', () => {
     if (loadingLock) return
     loadingLock = true
     try {
-      const convs = await fetchConversations()
-      mergeServerConvs(convs)
-      conversations.value.sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())
+      let convs: ConversationSummaryItem[] = []
+      if (typeof fetchConversationListPayload === 'function') {
+        const payload = await fetchConversationListPayload({ archived: 'active' })
+        convs = payload.conversations
+        archivedCount.value = payload.archived_count
+      } else {
+        convs = await fetchConversations({ archived: 'active' })
+      }
+      mergeServerConvs(convs, true)
+      sortConversations()
     } catch (err) {
       console.error('Failed to load conversations:', err)
     } finally {
@@ -133,6 +189,7 @@ export const useChatStore = defineStore('chat', () => {
     stopStreaming()
     conversations.value = []
     activeConversationId.value = null
+    archivedCount.value = 0
     selectedKbIds.value = []
     loadingHistory.value = false
   }
@@ -142,6 +199,7 @@ export const useChatStore = defineStore('chat', () => {
     const conv = findConversation(id)
     if (conv && conv.messages.length > 0) {
       activeConversationId.value = id
+      syncComposerFromConversation(conv)
       loadingHistory.value = false
       return
     }
@@ -194,11 +252,14 @@ export const useChatStore = defineStore('chat', () => {
       const target = findConversation(id)
       if (target) {
         target.messages = mapped
+        target.message_count = mapped.length
+        syncComposerFromConversation(target)
       } else if (mapped.length > 0) {
         conversations.value.unshift({
           id,
           title: '对话',
           messages: mapped,
+          message_count: mapped.length,
           createdAt: new Date(),
           updatedAt: new Date(),
         })
@@ -241,6 +302,7 @@ export const useChatStore = defineStore('chat', () => {
     if (!conv) return null
     const created: Message = { ...msg, id: generateId(), timestamp: new Date() }
     conv.messages = [...conv.messages, created]
+    conv.message_count = conv.messages.length
     conv.updatedAt = new Date()
     return created
   }
@@ -582,16 +644,35 @@ export const useChatStore = defineStore('chat', () => {
     })
   }
 
+  function applyServerSummary(conv: Conversation, updated: ConversationSummaryItem) {
+    conv.title = updated.title || conv.title
+    conv.folder_id = updated.folder_id ?? null
+    conv.prompt_id = updated.prompt_id ?? null
+    if (updated.mode === 'agent' || updated.mode === 'rag') conv.mode = updated.mode
+    if (Array.isArray(updated.kb_ids)) conv.kb_ids = updated.kb_ids
+    if (updated.is_pinned !== undefined) conv.is_pinned = Boolean(updated.is_pinned)
+    if (updated.is_archived !== undefined) conv.is_archived = Boolean(updated.is_archived)
+    if (updated.archived_at !== undefined) conv.archived_at = updated.archived_at
+    if (updated.message_count !== undefined) conv.message_count = updated.message_count
+    if (updated.latest) conv.updatedAt = new Date(updated.latest)
+  }
+
   async function createNewConversation(opts?: {
     title?: string
     folder_id?: string | null
     create_artifact?: boolean
+    inheritFolderDefaults?: boolean
   }): Promise<string> {
+    const inherit = Boolean(opts?.inheritFolderDefaults && opts?.folder_id)
     const created = await createConversationApi({
       title: opts?.title ?? '新对话',
-      folder_id: opts?.folder_id ?? undefined,
-      mode: useAgentMode.value ? 'agent' : 'rag',
-      kb_ids: [...selectedKbIds.value],
+      folder_id: opts?.folder_id ?? null,
+      ...(inherit
+        ? {}
+        : {
+            mode: useAgentMode.value ? 'agent' : 'rag',
+            kb_ids: [...selectedKbIds.value],
+          }),
       create_artifact: opts?.create_artifact ?? true,
     })
     const conv: Conversation = {
@@ -601,13 +682,175 @@ export const useChatStore = defineStore('chat', () => {
       title: created.title || '新对话',
       messages: [],
       mode: created.mode ?? (useAgentMode.value ? 'agent' : 'rag'),
-      kb_ids: Array.isArray(created.kb_ids) ? created.kb_ids : [...selectedKbIds.value],
-      createdAt: created.latest ? new Date(created.latest) : new Date(),
+      kb_ids: Array.isArray(created.kb_ids)
+        ? created.kb_ids
+        : inherit
+          ? []
+          : [...selectedKbIds.value],
+      is_pinned: Boolean(created.is_pinned),
+      is_archived: Boolean(created.is_archived),
+      archived_at: created.archived_at ?? null,
+      message_count: created.message_count ?? 0,
+      createdAt: created.created_at
+        ? new Date(created.created_at)
+        : created.latest
+          ? new Date(created.latest)
+          : new Date(),
       updatedAt: created.latest ? new Date(created.latest) : new Date(),
     }
     conversations.value.unshift(conv)
+    sortConversations()
     activeConversationId.value = conv.id
+    if (inherit) {
+      syncComposerFromConversation(conv)
+    }
     return conv.id
+  }
+
+  async function renameConversation(id: string, title: string) {
+    const clean = title.trim()
+    if (!clean) return
+    const updated = await updateConversationMeta(id, { title: clean })
+    const target = findConversation(id)
+    if (target) {
+      applyServerSummary(target, updated)
+      sortConversations()
+    }
+  }
+
+  async function regenerateTitle(id: string): Promise<string> {
+    const nextTitle = await regenerateConversationTitle(id)
+    const target = findConversation(id)
+    if (target && nextTitle) {
+      target.title = nextTitle
+    }
+    return nextTitle
+  }
+
+  async function moveConversation(id: string, folderId: string | null) {
+    const updated = await updateConversationMeta(id, { folder_id: folderId })
+    const target = findConversation(id)
+    if (target) {
+      applyServerSummary(target, updated)
+      sortConversations()
+    }
+  }
+
+  async function togglePinConversation(id: string): Promise<boolean> {
+    const target = findConversation(id)
+    const nextPinned = !Boolean(target?.is_pinned)
+    const updated = await updateConversationMeta(id, { is_pinned: nextPinned })
+    if (target) {
+      applyServerSummary(target, updated)
+      sortConversations()
+    }
+    return nextPinned
+  }
+
+  async function archiveConversation(id: string) {
+    if (streamingConversationId.value === id) {
+      stopStreaming()
+    }
+    await updateConversationMeta(id, { is_archived: true })
+    const idx = conversations.value.findIndex((c) => c.id === id)
+    if (idx !== -1) {
+      conversations.value.splice(idx, 1)
+      archivedCount.value += 1
+    }
+    if (activeConversationId.value === id) {
+      const nextId = conversations.value[0]?.id || null
+      activeConversationId.value = nextId
+      if (nextId) {
+        await selectConversation(nextId)
+      }
+    }
+  }
+
+  async function unarchiveConversation(id: string) {
+    const updated = await updateConversationMeta(id, { is_archived: false })
+    archivedCount.value = Math.max(0, archivedCount.value - 1)
+    mergeServerConvs([updated], false)
+    sortConversations()
+  }
+
+  async function bulkActionConversations(
+    ids: string[],
+    action: ConversationBulkAction,
+    folderId?: string | null,
+  ) {
+    if (!ids.length) return { affected: 0 }
+    if ((action === 'delete' || action === 'archive') && streamingConversationId.value) {
+      if (ids.includes(streamingConversationId.value)) {
+        stopStreaming()
+      }
+    }
+    const res = await bulkConversationAction({
+      conversation_ids: ids,
+      action,
+      ...(action === 'move' ? { folder_id: folderId ?? null } : {}),
+    })
+    const idSet = new Set(ids)
+    if (action === 'move') {
+      for (const c of conversations.value) {
+        if (idSet.has(c.id)) {
+          c.folder_id = res.folder_id ?? folderId ?? null
+          c.updatedAt = new Date()
+        }
+      }
+      sortConversations()
+    } else if (action === 'pin' || action === 'unpin') {
+      const nextPin = action === 'pin'
+      for (const c of conversations.value) {
+        if (idSet.has(c.id)) c.is_pinned = nextPin
+      }
+      sortConversations()
+    } else if (action === 'archive') {
+      const removed = conversations.value.filter((c) => idSet.has(c.id)).length
+      conversations.value = conversations.value.filter((c) => !idSet.has(c.id))
+      archivedCount.value += removed
+      if (activeConversationId.value && idSet.has(activeConversationId.value)) {
+        activeConversationId.value = conversations.value[0]?.id || null
+      }
+    } else if (action === 'unarchive') {
+      archivedCount.value = Math.max(0, archivedCount.value - res.affected)
+      await loadConversations()
+    } else if (action === 'delete') {
+      conversations.value = conversations.value.filter((c) => !idSet.has(c.id))
+      if (activeConversationId.value && idSet.has(activeConversationId.value)) {
+        activeConversationId.value = conversations.value[0]?.id || null
+      }
+    }
+    return { affected: res.affected }
+  }
+
+  function applyFolderDeletionLocally(
+    folderId: string,
+    mode: FolderDeleteMode,
+    targetFolderId?: string | null,
+  ) {
+    if (mode === 'delete_conversations') {
+      const removedActive = conversations.value.filter((c) => c.folder_id === folderId)
+      if (
+        streamingConversationId.value &&
+        removedActive.some((c) => c.id === streamingConversationId.value)
+      ) {
+        stopStreaming()
+      }
+      conversations.value = conversations.value.filter((c) => c.folder_id !== folderId)
+      if (
+        activeConversationId.value &&
+        removedActive.some((c) => c.id === activeConversationId.value)
+      ) {
+        activeConversationId.value = conversations.value[0]?.id || null
+      }
+      return
+    }
+    const nextFolderId = mode === 'move_to_folder' ? (targetFolderId ?? null) : null
+    for (const c of conversations.value) {
+      if (c.folder_id === folderId) {
+        c.folder_id = nextFolderId
+      }
+    }
   }
 
   async function resolveMessageHitl(msgId: string, decision: 'approved' | 'rejected') {
@@ -624,6 +867,7 @@ export const useChatStore = defineStore('chat', () => {
     conversations,
     activeConversationId,
     activeConversation,
+    archivedCount,
     messages,
     isStreaming,
     streamingConversationId,
@@ -635,6 +879,14 @@ export const useChatStore = defineStore('chat', () => {
     createNewConversation,
     selectConversation,
     deleteConversation,
+    renameConversation,
+    regenerateTitle,
+    moveConversation,
+    togglePinConversation,
+    archiveConversation,
+    unarchiveConversation,
+    bulkActionConversations,
+    applyFolderDeletionLocally,
     loadConversations,
     resetConversations,
     addMessage,

@@ -385,9 +385,24 @@ class ChatRequest(BaseModel):
 class CreateConversationRequest(BaseModel):
     folder_id: str | None = None
     title: str = "新对话"
-    mode: str = "agent"
-    kb_ids: list[str] = Field(default_factory=list)
+    mode: str | None = None
+    kb_ids: list[str] | None = None
     create_artifact: bool = True
+
+
+class ConversationUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=200)
+    folder_id: str | None = None
+    is_pinned: bool | None = None
+    is_archived: bool | None = None
+    mode: str | None = None
+    kb_ids: list[str] | None = None
+
+
+class BulkConversationActionRequest(BaseModel):
+    conversation_ids: list[str] = Field(..., min_length=1, max_length=200)
+    action: Literal["move", "archive", "unarchive", "pin", "unpin", "delete"]
+    folder_id: str | None = None
 
 
 class ResolveHitlRequest(BaseModel):
@@ -550,12 +565,30 @@ class McpServerOut(BaseModel):
 
 class FolderCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
-    sort_order: int = 0
+    description: str = Field(default="", max_length=500)
+    icon: str = Field(default="folder", max_length=40)
+    color: str = Field(default="neutral", max_length=24)
+    is_pinned: bool = False
+    sort_order: int | None = None
+    default_mode: str | None = None
+    default_kb_ids: list[str] = Field(default_factory=list)
+    system_prompt: str = Field(default="", max_length=4000)
 
 
 class FolderUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=500)
+    icon: str | None = Field(default=None, max_length=40)
+    color: str | None = Field(default=None, max_length=24)
+    is_pinned: bool | None = None
     sort_order: int | None = None
+    default_mode: str | None = None
+    default_kb_ids: list[str] | None = None
+    system_prompt: str | None = Field(default=None, max_length=4000)
+
+
+class FolderReorderRequest(BaseModel):
+    folder_ids: list[str] = Field(..., min_length=1, max_length=500)
 
 
 class MoveConversationFolderRequest(BaseModel):

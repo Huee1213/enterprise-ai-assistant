@@ -1,18 +1,15 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import {
   BarChart3,
   Bot,
   ChevronDown,
-  ChevronRight,
   Code2,
   Database,
   FileText,
   FlaskConical,
-  Folder,
-  FolderPlus,
   KeyRound,
   Layers,
   LogOut,
@@ -28,30 +25,21 @@ import {
   Sun,
   User as UserIcon,
   Users,
-  X,
 } from '@lucide/vue'
 import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { usePreferencesStore } from '@/stores/preferences'
 import { useThemeStore } from '@/stores/theme'
-import { createFolder } from '@/api/folders'
 import { setActiveWorkspace } from '@/api/workspaces'
-import { useFoldersQuery, useInvalidateFolders } from '@/queries/folders'
 import { useHealthQuery } from '@/queries/health'
 import { useInvalidateWorkspaces, useWorkspacesQuery } from '@/queries/workspaces'
 import { prefetchRoute, prefetchWorkspaceRoutes } from '@/router'
 import ApiDocsDrawer from '@/components/layout/ApiDocsDrawer.vue'
 import CommandPalette from '@/components/layout/CommandPalette.vue'
 import SidebarStatusCard from '@/components/layout/SidebarStatusCard.vue'
+import SidebarFoldersSection from '@/components/folders/SidebarFoldersSection.vue'
 import ProfileEditor from '@/components/common/ProfileEditor.vue'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -59,7 +47,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { Input } from '@/components/ui/input'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 
 const auth = useAuthStore()
@@ -71,43 +58,14 @@ const router = useRouter()
 
 const workspacesQuery = useWorkspacesQuery(computed(() => auth.isLoggedIn))
 const invalidateWorkspaces = useInvalidateWorkspaces()
-const foldersQuery = useFoldersQuery(computed(() => auth.isLoggedIn))
-const invalidateFolders = useInvalidateFolders()
 const healthQuery = useHealthQuery({ poll: false })
 
 const sidebarCollapsed = ref(false)
 const cmdOpen = ref(false)
 const docsOpen = ref(false)
-const folderDialogOpen = ref(false)
-const newFolderName = ref('')
-const creatingFolder = ref(false)
-const folderFilterOpen = ref(false)
-const folderFilter = ref('')
-const collapsedFolders = ref<Record<string, boolean>>({})
 const creatingChat = ref(false)
 
 const profileEditorRef = useTemplateRef<{ open: () => void }>('profileEditorRef')
-const folderFilterInputRef = useTemplateRef<HTMLInputElement>('folderFilterInputRef')
-
-async function toggleFolderFilter() {
-  folderFilterOpen.value = !folderFilterOpen.value
-  if (folderFilterOpen.value) {
-    await nextTick()
-    folderFilterInputRef.value?.focus()
-  } else {
-    folderFilter.value = ''
-  }
-}
-
-function closeFolderFilter() {
-  folderFilterOpen.value = false
-  folderFilter.value = ''
-}
-
-function clearFolderFilter() {
-  folderFilter.value = ''
-  folderFilterInputRef.value?.focus()
-}
 
 const pendingPath = ref<string | null>(null)
 const showNavProgress = ref(false)
@@ -217,15 +175,6 @@ const appVersionLabel = computed(() =>
   healthQuery.data.value?.version ? `v${healthQuery.data.value.version}` : 'v2.5',
 )
 
-const folders = computed(() => foldersQuery.data.value ?? [])
-const uncategorizedConvs = computed(() => {
-  const known = new Set(folders.value.map((f) => f.id))
-  const q = folderFilter.value.trim().toLowerCase()
-  return chat.conversations.filter(
-    (c) => (!c.folder_id || !known.has(c.folder_id)) && (!q || c.title.toLowerCase().includes(q)),
-  )
-})
-
 function handleRefreshStatus() {
   void Promise.all([healthQuery.refetch(), invalidateWorkspaces()])
 }
@@ -268,30 +217,13 @@ function go(path: string) {
   void router.push(path)
 }
 
-function isFolderExpanded(folderId: string) {
-  return !collapsedFolders.value[folderId]
-}
-
-function toggleFolder(folderId: string) {
-  collapsedFolders.value = {
-    ...collapsedFolders.value,
-    [folderId]: !collapsedFolders.value[folderId],
-  }
-}
-
-function conversationsInFolder(folderId: string) {
-  const q = folderFilter.value.trim().toLowerCase()
-  return chat.conversations.filter(
-    (c) => c.folder_id === folderId && (!q || c.title.toLowerCase().includes(q)),
-  )
-}
-
 async function handleNewChat() {
   if (creatingChat.value) return
   creatingChat.value = true
   try {
     await chat.createNewConversation({
       title: '新对话',
+      folder_id: null,
       create_artifact: preferences.autoCreateCanvas,
     })
     await router.push('/')
@@ -308,28 +240,6 @@ function handleThemeToggle() {
     void preferences.savePreferences({ theme_mode: theme.mode }).catch(() => {
       // ignore background preference sync errors
     })
-  }
-}
-
-async function openConversation(id: string) {
-  await chat.selectConversation(id)
-  void router.push('/')
-}
-
-async function submitNewFolder() {
-  const name = newFolderName.value.trim()
-  if (!name || creatingFolder.value) return
-  creatingFolder.value = true
-  try {
-    await createFolder(name, folders.value.length)
-    await invalidateFolders()
-    newFolderName.value = ''
-    folderDialogOpen.value = false
-    toast.success('已创建文件夹')
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '创建文件夹失败')
-  } finally {
-    creatingFolder.value = false
   }
 }
 
@@ -551,138 +461,10 @@ onUnmounted(() => {
         </div>
 
         <!-- Folders -->
-        <div v-if="!sidebarCollapsed" class="space-y-0.5">
-          <div class="flex items-center justify-between px-2 pb-1">
-            <span class="text-[11px] font-medium text-muted-foreground">文件夹</span>
-            <div class="flex items-center gap-0.5">
-              <button
-                class="rounded p-0.5 text-muted-foreground transition-all duration-150 hover:bg-accent hover:text-foreground active:scale-95"
-                aria-label="新建文件夹"
-                @click="folderDialogOpen = true"
-              >
-                <FolderPlus class="size-3.5" />
-              </button>
-              <button
-                class="rounded p-0.5 transition-all duration-150 active:scale-95"
-                :class="
-                  folderFilterOpen || folderFilter.trim()
-                    ? 'bg-accent text-foreground'
-                    : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-                "
-                aria-label="筛选对话"
-                @click="toggleFolderFilter"
-              >
-                <Search class="size-3.5" />
-              </button>
-            </div>
-          </div>
-          <div class="collapse-grid" :data-open="folderFilterOpen">
-            <div class="collapse-inner">
-              <div class="px-1.5 pt-1 pb-2">
-                <div class="relative">
-                  <Search
-                    class="pointer-events-none absolute top-1/2 left-2.5 size-3 -translate-y-1/2 text-muted-foreground"
-                  />
-                  <input
-                    ref="folderFilterInputRef"
-                    v-model="folderFilter"
-                    type="text"
-                    placeholder="筛选对话..."
-                    class="h-7 w-full rounded-lg border border-border/80 bg-background/90 pr-6 pl-7 text-xs text-foreground placeholder:text-muted-foreground/75 transition-[color,background-color,border-color,box-shadow] duration-150 outline-none focus:border-foreground/35 focus:bg-background focus:ring-2 focus:ring-ring/12"
-                    @keydown.esc="closeFolderFilter"
-                  />
-                  <Transition name="scale-fade">
-                    <button
-                      v-if="folderFilter"
-                      type="button"
-                      aria-label="清空筛选"
-                      class="absolute top-1/2 right-1.5 flex size-4 -translate-y-1/2 items-center justify-center rounded-full text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground"
-                      @click="clearFolderFilter"
-                    >
-                      <X class="size-3" />
-                    </button>
-                  </Transition>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div v-for="folder in folders" :key="folder.id" class="space-y-0.5">
-            <button
-              class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[13px] text-foreground/85 transition-all duration-150 hover:bg-accent/60 active:scale-[0.98]"
-              @click="toggleFolder(folder.id)"
-            >
-              <span class="flex min-w-0 items-center gap-2">
-                <Folder class="size-3.5 shrink-0 text-muted-foreground" />
-                <span class="truncate">{{ folder.name }}</span>
-              </span>
-              <ChevronRight
-                class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
-                :class="isFolderExpanded(folder.id) ? 'rotate-90' : ''"
-              />
-            </button>
-            <div class="collapse-grid" :data-open="isFolderExpanded(folder.id)">
-              <div class="collapse-inner">
-                <div class="space-y-0.5 pl-6">
-                  <button
-                    v-for="conv in conversationsInFolder(folder.id)"
-                    :key="conv.id"
-                    class="block w-full truncate rounded-lg px-2 py-1 text-left text-[12.5px] transition-all duration-150 active:scale-[0.98]"
-                    :class="
-                      route.path === '/' && chat.activeConversationId === conv.id
-                        ? 'bg-accent font-medium text-foreground'
-                        : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-                    "
-                    @click="openConversation(conv.id)"
-                  >
-                    {{ conv.title }}
-                  </button>
-                  <p
-                    v-if="!conversationsInFolder(folder.id).length"
-                    class="px-2 py-1 text-[11px] text-muted-foreground/70"
-                  >
-                    暂无匹配对话
-                  </p>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div v-if="uncategorizedConvs.length" class="space-y-0.5">
-            <button
-              class="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-[13px] text-foreground/85 transition-all duration-150 hover:bg-accent/60 active:scale-[0.98]"
-              @click="toggleFolder('__uncategorized')"
-            >
-              <span class="flex min-w-0 items-center gap-2">
-                <Folder class="size-3.5 shrink-0 text-muted-foreground" />
-                <span class="truncate">未归类对话</span>
-              </span>
-              <ChevronRight
-                class="size-3.5 shrink-0 text-muted-foreground transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]"
-                :class="isFolderExpanded('__uncategorized') ? 'rotate-90' : ''"
-              />
-            </button>
-            <div class="collapse-grid" :data-open="isFolderExpanded('__uncategorized')">
-              <div class="collapse-inner">
-                <div class="space-y-0.5 pl-6">
-                  <button
-                    v-for="conv in uncategorizedConvs"
-                    :key="conv.id"
-                    class="block w-full truncate rounded-lg px-2 py-1 text-left text-[12.5px] transition-all duration-150 active:scale-[0.98]"
-                    :class="
-                      route.path === '/' && chat.activeConversationId === conv.id
-                        ? 'bg-accent font-medium text-foreground'
-                        : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
-                    "
-                    @click="openConversation(conv.id)"
-                  >
-                    {{ conv.title }}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
+        <SidebarFoldersSection
+          :collapsed="sidebarCollapsed"
+          @open-command-palette="cmdOpen = true"
+        />
 
         <!-- Manage -->
         <div class="collapse-grid" :data-open="visibleManageItems.length > 0">
@@ -990,34 +772,5 @@ onUnmounted(() => {
     <CommandPalette v-model:open="cmdOpen" />
     <ApiDocsDrawer v-model:open="docsOpen" />
     <ProfileEditor ref="profileEditorRef" />
-
-    <!-- Create Folder Dialog -->
-    <Dialog v-model:open="folderDialogOpen">
-      <DialogContent class="sm:max-w-xs">
-        <DialogHeader>
-          <DialogTitle class="text-sm">新建对话文件夹</DialogTitle>
-          <DialogDescription class="text-xs">
-            按业务主题分组管理对话与画布文档。
-          </DialogDescription>
-        </DialogHeader>
-        <Input
-          v-model="newFolderName"
-          placeholder="例如：Q3 预算评审"
-          class="h-9 text-sm"
-          @keydown.enter="submitNewFolder"
-        />
-        <div class="flex justify-end gap-2 pt-2">
-          <Button variant="outline" size="sm" @click="folderDialogOpen = false">取消</Button>
-          <Button
-            size="sm"
-            class="rounded-full"
-            :disabled="!newFolderName.trim() || creatingFolder"
-            @click="submitNewFolder"
-          >
-            创建
-          </Button>
-        </div>
-      </DialogContent>
-    </Dialog>
   </div>
 </template>

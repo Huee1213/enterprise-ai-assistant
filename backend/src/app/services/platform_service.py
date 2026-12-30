@@ -10,8 +10,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError
-from app.models.chat import Conversation, ConversationFolder
 from app.models.platform import AgentProfile
+from app.services import folder_service
 
 
 def _now() -> datetime:
@@ -22,100 +22,67 @@ def _iso(dt: datetime | None) -> str:
     return dt.isoformat() if dt else ""
 
 
-# ── Conversation Folders ──────────────────────────────────────────────────
-
-
-def _serialize_folder(f: ConversationFolder) -> dict[str, Any]:
-    return {
-        "id": f.id,
-        "name": f.name,
-        "sort_order": f.sort_order,
-        "created_at": _iso(f.created_at),
-        "updated_at": _iso(f.updated_at),
-    }
+# ── Conversation Folders (delegated to folder_service) ───────────────────
 
 
 async def list_folders(db: AsyncSession, user_id: str) -> list[dict[str, Any]]:
-    rows = (
-        await db.execute(
-            select(ConversationFolder)
-            .where(ConversationFolder.user_id == user_id)
-            .order_by(ConversationFolder.sort_order.asc(), ConversationFolder.created_at.asc())
-        )
-    ).scalars().all()
-    return [_serialize_folder(f) for f in rows]
+    return await folder_service.list_folders(db, user_id)
 
 
 async def create_folder(
-    db: AsyncSession, *, user_id: str, name: str, sort_order: int = 0
+    db: AsyncSession,
+    *,
+    user_id: str,
+    name: str,
+    description: str = "",
+    icon: str = "folder",
+    color: str = "neutral",
+    is_pinned: bool = False,
+    sort_order: int | None = None,
+    default_mode: str | None = None,
+    default_kb_ids: list[str] | None = None,
+    system_prompt: str = "",
 ) -> dict[str, Any]:
-    f = ConversationFolder(
-        id=str(uuid.uuid4()), user_id=user_id, name=name.strip()[:120], sort_order=sort_order
+    return await folder_service.create_folder(
+        db,
+        user_id=user_id,
+        name=name,
+        description=description,
+        icon=icon,
+        color=color,
+        is_pinned=is_pinned,
+        sort_order=sort_order,
+        default_mode=default_mode,
+        default_kb_ids=default_kb_ids,
+        system_prompt=system_prompt,
     )
-    db.add(f)
-    await db.commit()
-    await db.refresh(f)
-    return _serialize_folder(f)
 
 
 async def update_folder(
     db: AsyncSession, folder_id: str, *, user_id: str, updates: dict[str, Any]
 ) -> dict[str, Any]:
-    f = (
-        await db.execute(
-            select(ConversationFolder).where(
-                ConversationFolder.id == folder_id, ConversationFolder.user_id == user_id
-            )
-        )
-    ).scalar_one_or_none()
-    if not f:
-        raise NotFoundError("文件夹不存在")
-    if updates.get("name") is not None:
-        f.name = str(updates["name"]).strip()[:120]
-    if updates.get("sort_order") is not None:
-        f.sort_order = int(updates["sort_order"])
-    await db.commit()
-    await db.refresh(f)
-    return _serialize_folder(f)
+    return await folder_service.update_folder(db, folder_id, user_id=user_id, updates=updates)
 
 
-async def delete_folder(db: AsyncSession, folder_id: str, *, user_id: str) -> None:
-    f = (
-        await db.execute(
-            select(ConversationFolder).where(
-                ConversationFolder.id == folder_id, ConversationFolder.user_id == user_id
-            )
-        )
-    ).scalar_one_or_none()
-    if not f:
-        raise NotFoundError("文件夹不存在")
-    await db.delete(f)
-    await db.commit()
+async def delete_folder(
+    db: AsyncSession,
+    folder_id: str,
+    *,
+    user_id: str,
+    mode: str = "uncategorize",
+    target_folder_id: str | None = None,
+) -> dict[str, Any]:
+    return await folder_service.delete_folder(
+        db, folder_id, user_id=user_id, mode=mode, target_folder_id=target_folder_id
+    )
 
 
 async def assign_conversation_folder(
     db: AsyncSession, conv_id: str, *, user_id: str, folder_id: str | None
 ) -> dict[str, Any]:
-    conv = (
-        await db.execute(
-            select(Conversation).where(Conversation.id == conv_id, Conversation.user_id == user_id)
-        )
-    ).scalar_one_or_none()
-    if not conv:
-        raise NotFoundError("对话不存在")
-    if folder_id:
-        folder = (
-            await db.execute(
-                select(ConversationFolder).where(
-                    ConversationFolder.id == folder_id, ConversationFolder.user_id == user_id
-                )
-            )
-        ).scalar_one_or_none()
-        if not folder:
-            raise NotFoundError("目标文件夹不存在")
-    conv.folder_id = folder_id
-    await db.commit()
-    return {"conversation_id": conv.id, "folder_id": conv.folder_id}
+    return await folder_service.assign_conversation_folder(
+        db, conv_id, user_id=user_id, folder_id=folder_id
+    )
 
 
 # ── Agent Profiles ────────────────────────────────────────────────────────
