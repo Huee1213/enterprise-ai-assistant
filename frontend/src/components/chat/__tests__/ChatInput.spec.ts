@@ -228,4 +228,65 @@ describe('ChatInput', () => {
     await textarea.trigger('keydown', { key: 'Enter', metaKey: true, isComposing: false })
     expect(wrapper.emitted('send')).toEqual([['快捷键测试'], ['Mac 快捷键']])
   })
+
+  it('emits uploadFiles with source drop on clipboard paste containing files', async () => {
+    const wrapper = mount(ChatInput)
+    const textarea = wrapper.find('textarea')
+    const file = new File(['png-bytes'], 'screenshot.png', { type: 'image/png' })
+    await textarea.trigger('paste', {
+      clipboardData: {
+        items: [{ kind: 'file', getAsFile: () => file }],
+        files: [file],
+      },
+    })
+
+    const emitted = wrapper.emitted('uploadFiles')
+    expect(emitted).toHaveLength(1)
+    expect(emitted![0]).toEqual([{ files: [file], source: 'drop' }])
+  })
+
+  it('emits openPromptPicker and clears input when typing a single slash', async () => {
+    const wrapper = mount(ChatInput)
+    const textarea = wrapper.find('textarea')
+    await textarea.setValue('/')
+    expect(wrapper.emitted('openPromptPicker')).toHaveLength(1)
+    expect((textarea.element as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('emits toggleWebSearch when clicking web search toggle in Agent mode', async () => {
+    const wrapper = mount(ChatInput, {
+      props: { agentMode: true, webSearchEnabled: true },
+    })
+    const btn = wrapper.find('button[aria-label="联网搜索"]')
+    expect(btn.exists()).toBe(true)
+    expect(btn.attributes('aria-pressed')).toBe('true')
+    await btn.trigger('click')
+    expect(wrapper.emitted('toggleWebSearch')).toHaveLength(1)
+
+    const ragWrapper = mount(ChatInput, { props: { agentMode: false } })
+    expect(ragWrapper.find('button[aria-label="联网搜索"]').exists()).toBe(false)
+  })
+
+  it('renders and toggles canvas context button only when hasCanvasArtifact is true', async () => {
+    const hiddenWrapper = mount(ChatInput, { props: { hasCanvasArtifact: false } })
+    expect(hiddenWrapper.find('button[aria-label="附带画布上下文"]').exists()).toBe(false)
+
+    const wrapper = mount(ChatInput, {
+      props: { hasCanvasArtifact: true, includeCanvasContext: true },
+    })
+    const btn = wrapper.find('button[aria-label="附带画布上下文"]')
+    expect(btn.exists()).toBe(true)
+    expect(btn.attributes('aria-pressed')).toBe('true')
+    await btn.trigger('click')
+    expect(wrapper.emitted('toggleCanvasContext')).toHaveLength(1)
+  })
+
+  it('renders runtimeOverrideCount badge and emits openContextDrawer on click', async () => {
+    const wrapper = mount(ChatInput, { props: { runtimeOverrideCount: 3 } })
+    const btn = wrapper.find('button[aria-label="会话参数设置"]')
+    expect(btn.exists()).toBe(true)
+    expect(btn.text()).toContain('3')
+    await btn.trigger('click')
+    expect(wrapper.emitted('openContextDrawer')).toHaveLength(1)
+  })
 })

@@ -74,8 +74,12 @@ vi.mock('@/api/chat', () => ({
   }),
   regenerateConversationTitle: vi.fn().mockResolvedValue('AI 标题'),
   bulkDeleteMessages: vi.fn().mockResolvedValue(undefined),
+  clearConversationMessages: vi.fn().mockResolvedValue(undefined),
   deleteMessagesFrom: vi.fn().mockResolvedValue(undefined),
   resolveMessageHitl: vi.fn().mockResolvedValue({ hitl: null }),
+  forkConversationApi: vi.fn(),
+  switchMessageVariantApi: vi.fn(),
+  updateMessageFeedbackApi: vi.fn(),
 }))
 
 import SidebarFoldersSection from '../SidebarFoldersSection.vue'

@@ -3,11 +3,14 @@ import { ref, computed } from 'vue'
 import type {
   ApprovalPayload,
   ChatAttachmentItem,
+  ChatRuntimeConfig,
   Conversation,
   ConversationBulkAction,
+  ConversationMessageDTO,
   ConversationSummaryItem,
   FolderDeleteMode,
   Message,
+  MessageVariant,
   SSEEvent,
   TokenUsage,
 } from '@/types'
@@ -25,13 +28,67 @@ import {
   bulkConversationAction,
   regenerateConversationTitle,
   bulkDeleteMessages as apiBulkDeleteMsgs,
+  clearConversationMessages as apiClearConvMsgs,
   deleteMessagesFrom,
   resolveMessageHitl as apiResolveMessageHitl,
+  forkConversationApi,
+  switchMessageVariantApi,
+  updateMessageFeedbackApi,
 } from '@/api/chat'
 
 let msgCounter = 0
 function generateId(): string {
   return `msg_${Date.now()}_${++msgCounter}`
+}
+
+function mapDtoToMessage(m: ConversationMessageDTO, existingId?: string): Message {
+  const msg: Message = {
+    id: existingId || generateId(),
+    role: (m.role === 'user' || m.role === 'assistant' ? m.role : 'system') as
+      'user' | 'assistant' | 'system',
+    agent_id: m.agent_id ?? null,
+    agent_name: m.agent_name || '',
+    content: m.content,
+    model: m.model || '',
+    trace_id: m.trace_id ?? null,
+    timestamp: new Date(m.timestamp),
+    backendId: m.id,
+    status: m.status || 'done',
+    edited_at: m.edited_at ?? null,
+  }
+  if (typeof m.reasoning === 'string' && m.reasoning) msg.reasoning = m.reasoning
+  if (Array.isArray(m.sources) && m.sources.length > 0) msg.sources = m.sources
+  if (Array.isArray(m.attachments) && m.attachments.length > 0) {
+    msg.attachments = m.attachments
+  }
+  if (Array.isArray(m.steps) && m.steps.length > 0) msg.steps = m.steps
+  if (m.hitl && typeof m.hitl === 'object') msg.hitl = m.hitl
+  if (m.pending_approval && typeof m.pending_approval === 'object') {
+    msg.pendingApproval = m.pending_approval
+  }
+  if (m.feedback && typeof m.feedback === 'object') msg.feedback = m.feedback
+  if (Array.isArray(m.variants) && m.variants.length > 0) {
+    msg.variants = m.variants
+    msg.active_variant_index = Number(m.active_variant_index ?? 0)
+  }
+  if (Array.isArray(m.followups) && m.followups.length > 0) msg.followups = m.followups
+  if (m.usage && typeof m.usage === 'object' && Object.keys(m.usage).length > 0) {
+    msg.usage = m.usage
+  }
+  if (m.metadata && m.metadata !== '{}') {
+    try {
+      const meta = JSON.parse(m.metadata)
+      if (!msg.steps && Array.isArray(meta.steps)) msg.steps = meta.steps
+      if (!msg.reasoning && typeof meta.reasoning === 'string') msg.reasoning = meta.reasoning
+      if (!msg.sources && Array.isArray(meta.sources)) msg.sources = meta.sources
+      if (!msg.usage && meta.usage && typeof meta.usage === 'object') {
+        msg.usage = meta.usage as TokenUsage
+      }
+    } catch {
+      // ignore malformed metadata
+    }
+  }
+  return msg
 }
 
 export const useChatStore = defineStore('chat', () => {
@@ -41,6 +98,7 @@ export const useChatStore = defineStore('chat', () => {
   const isStreaming = ref(false)
   const streamingConversationId = ref<string | null>(null)
   const streamingMessageId = ref<string | null>(null)
+  const streamingPhase = ref<{ phase: string; label: string } | null>(null)
   const useAgentMode = ref(true)
   const selectedKbIds = ref<string[]>([])
   const selectedAgentId = ref<string | null>(null)
@@ -98,7 +156,6 @@ export const useChatStore = defineStore('chat', () => {
 
   function createConversation(addToSidebar = true): string {
     if (!addToSidebar) {
-      // Entering empty draft mode: the conversation is created when the first message is sent.
       activeConversationId.value = null
       return ''
     }
@@ -111,6 +168,8 @@ export const useChatStore = defineStore('chat', () => {
       kb_ids: [...selectedKbIds.value],
       agent_id: selectedAgentId.value,
       folder_id: null,
+      runtime_config: {},
+      checkpoint_epoch: 0,
       is_pinned: false,
       is_archived: false,
       message_count: 0,
@@ -134,6 +193,16 @@ export const useChatStore = defineStore('chat', () => {
         if (sc.agent_id !== undefined) existing.agent_id = sc.agent_id
         if (sc.folder_id !== undefined) existing.folder_id = sc.folder_id
         if (sc.prompt_id !== undefined) existing.prompt_id = sc.prompt_id
+        if (sc.runtime_config && typeof sc.runtime_config === 'object') {
+          existing.runtime_config = sc.runtime_config
+        }
+        if (sc.forked_from_conversation_id !== undefined) {
+          existing.forked_from_conversation_id = sc.forked_from_conversation_id
+        }
+        if (sc.forked_from_message_id !== undefined) {
+          existing.forked_from_message_id = sc.forked_from_message_id
+        }
+        if (sc.checkpoint_epoch !== undefined) existing.checkpoint_epoch = sc.checkpoint_epoch
         if (sc.is_pinned !== undefined) existing.is_pinned = Boolean(sc.is_pinned)
         if (sc.is_archived !== undefined) existing.is_archived = Boolean(sc.is_archived)
         if (sc.archived_at !== undefined) existing.archived_at = sc.archived_at
@@ -148,6 +217,10 @@ export const useChatStore = defineStore('chat', () => {
           messages: [],
           mode: sc.mode,
           kb_ids: Array.isArray(sc.kb_ids) ? sc.kb_ids : [],
+          runtime_config: sc.runtime_config ?? {},
+          forked_from_conversation_id: sc.forked_from_conversation_id ?? null,
+          forked_from_message_id: sc.forked_from_message_id ?? null,
+          checkpoint_epoch: sc.checkpoint_epoch ?? 0,
           is_pinned: Boolean(sc.is_pinned),
           is_archived: Boolean(sc.is_archived),
           archived_at: sc.archived_at ?? null,
@@ -215,48 +288,9 @@ export const useChatStore = defineStore('chat', () => {
     loadingHistory.value = true
     try {
       const msgs = await fetchConversationMessages(id)
-      // Drop stale response if user switched to another conversation meanwhile
       if (reqSeq !== selectSeq) return
 
-      const mapped: Message[] = msgs.map((m) => {
-        const msg: Message = {
-          id: generateId(),
-          role: (m.role === 'user' || m.role === 'assistant' ? m.role : 'system') as
-            'user' | 'assistant' | 'system',
-          content: m.content,
-          model: m.model || '',
-          timestamp: new Date(m.timestamp),
-          backendId: m.id,
-          status: 'done',
-        }
-        // v2.0 top-level structured fields
-        if (typeof m.reasoning === 'string' && m.reasoning) msg.reasoning = m.reasoning
-        if (Array.isArray(m.sources) && m.sources.length > 0) msg.sources = m.sources
-        if (Array.isArray(m.attachments) && m.attachments.length > 0) {
-          msg.attachments = m.attachments
-        }
-        if (Array.isArray(m.steps) && m.steps.length > 0) msg.steps = m.steps
-        if (m.hitl && typeof m.hitl === 'object') msg.hitl = m.hitl
-        if (m.usage && typeof m.usage === 'object' && Object.keys(m.usage).length > 0) {
-          msg.usage = m.usage
-        }
-        // Legacy metadata JSON fallback
-        if (m.metadata && m.metadata !== '{}') {
-          try {
-            const meta = JSON.parse(m.metadata)
-            if (!msg.steps && Array.isArray(meta.steps)) msg.steps = meta.steps
-            if (!msg.reasoning && typeof meta.reasoning === 'string') msg.reasoning = meta.reasoning
-            if (!msg.sources && Array.isArray(meta.sources)) msg.sources = meta.sources
-            if (!msg.usage && meta.usage && typeof meta.usage === 'object') {
-              msg.usage = meta.usage as TokenUsage
-            }
-          } catch {
-            // ignore malformed metadata
-          }
-        }
-        return msg
-      })
-
+      const mapped: Message[] = msgs.map((m) => mapDtoToMessage(m))
       const target = findConversation(id)
       if (target) {
         target.messages = mapped
@@ -337,6 +371,20 @@ export const useChatStore = defineStore('chat', () => {
       }
     }
     conv.messages = conv.messages.filter((m) => !msgIds.includes(m.id))
+    conv.message_count = conv.messages.length
+  }
+
+  async function clearMessages(convId: string) {
+    if (streamingConversationId.value === convId) {
+      stopStreaming()
+    }
+    await apiClearConvMsgs(convId)
+    const target = findConversation(convId)
+    if (target) {
+      target.messages = []
+      target.message_count = 0
+      target.checkpoint_epoch = (target.checkpoint_epoch ?? 0) + 1
+    }
   }
 
   function toggleAgentMode() {
@@ -367,6 +415,7 @@ export const useChatStore = defineStore('chat', () => {
     isStreaming.value = false
     streamingConversationId.value = null
     streamingMessageId.value = null
+    streamingPhase.value = null
     currentAbortController = null
 
     if (stopped && convId && assistantMsgId) {
@@ -408,6 +457,7 @@ export const useChatStore = defineStore('chat', () => {
       }
     }
     conv.messages = conv.messages.slice(0, idx)
+    conv.message_count = conv.messages.length
     conv.updatedAt = new Date()
     await sendMessage(newContent, true)
   }
@@ -418,10 +468,16 @@ export const useChatStore = defineStore('chat', () => {
     assistantMsgId: string,
     initialContent: string,
     onDone?: (finalContent: string) => void,
+    onFinalized?: (info: {
+      content: string
+      status: 'done' | 'error' | 'waiting_approval'
+      traceId: string | null
+    }) => void,
   ) {
     let accumulatedContent = initialContent
     let lastUserBackendId: number | null = null
     let lastAssistantBackendId: number | null = null
+    let lastTraceId: string | null = null
     let finished = false
     let waitingApproval = false
 
@@ -429,22 +485,40 @@ export const useChatStore = defineStore('chat', () => {
       if (userMsgId && lastUserBackendId) {
         updateMessageById(convId, userMsgId, () => ({ backendId: lastUserBackendId! }))
       }
-      if (lastAssistantBackendId) {
-        updateMessageById(convId, assistantMsgId, () => ({ backendId: lastAssistantBackendId! }))
+      if (lastAssistantBackendId || lastTraceId) {
+        updateMessageById(convId, assistantMsgId, (prev) => ({
+          backendId: lastAssistantBackendId ?? prev.backendId,
+          trace_id: lastTraceId ?? prev.trace_id,
+        }))
       }
     }
 
     const onEvent = (ev: SSEEvent) => {
       if (finished) return
       if (ev.event === 'meta') {
-        if (ev.data?.model) {
-          updateMessageById(convId, assistantMsgId, () => ({ model: String(ev.data.model) }))
-        }
+        updateMessageById(convId, assistantMsgId, (prev) => ({
+          model: ev.data?.model ? String(ev.data.model) : prev.model,
+          agent_id:
+            typeof ev.data?.agent_id === 'string' && ev.data.agent_id
+              ? ev.data.agent_id
+              : prev.agent_id,
+          agent_name:
+            typeof ev.data?.agent_name === 'string' && ev.data.agent_name
+              ? ev.data.agent_name
+              : prev.agent_name,
+        }))
         if (typeof ev.data?.agent_id === 'string' && ev.data.agent_id) {
           const target = findConversation(convId)
           if (target) target.agent_id = ev.data.agent_id
           if (activeConversationId.value === convId) {
             selectedAgentId.value = ev.data.agent_id
+          }
+        }
+      } else if (ev.event === 'status') {
+        if (ev.data && typeof ev.data === 'object') {
+          streamingPhase.value = {
+            phase: String(ev.data.phase || 'working'),
+            label: String(ev.data.label || '正在处理...'),
           }
         }
       } else if (ev.event === 'token') {
@@ -464,6 +538,12 @@ export const useChatStore = defineStore('chat', () => {
             ...list.map((s) => ({ ...s, duration_ms: s?.duration_ms || 0 })),
           ],
         }))
+      } else if (ev.event === 'followups') {
+        if (Array.isArray(ev.data)) {
+          updateMessageById(convId, assistantMsgId, () => ({
+            followups: ev.data.map((q: unknown) => String(q)).filter(Boolean),
+          }))
+        }
       } else if (ev.event === 'usage') {
         if (ev.data && typeof ev.data === 'object') {
           updateMessageById(convId, assistantMsgId, () => ({
@@ -474,11 +554,12 @@ export const useChatStore = defineStore('chat', () => {
         waitingApproval = true
         updateMessageById(convId, assistantMsgId, () => ({
           pendingApproval: ev.data as ApprovalPayload,
-          status: 'done',
+          status: 'waiting_approval',
         }))
       } else if (ev.event === 'saved_msg_ids') {
         lastUserBackendId = ev.data?.user_msg_id ?? null
         lastAssistantBackendId = ev.data?.assistant_msg_id ?? null
+        lastTraceId = ev.data?.trace_id ?? lastTraceId
         applySavedIds()
       } else if (ev.event === 'error') {
         finished = true
@@ -491,14 +572,21 @@ export const useChatStore = defineStore('chat', () => {
           pendingApproval: null,
         }))
         applySavedIds()
+        onFinalized?.({ content: accumulatedContent, status: 'error', traceId: lastTraceId })
         finalizeStream(convId, assistantMsgId, false)
       } else if (ev.event === 'done') {
         finished = true
         applySavedIds()
+        const finalStatus = waitingApproval ? 'waiting_approval' : 'done'
         updateMessageById(convId, assistantMsgId, (prev) => ({
-          status: 'done',
+          status: finalStatus,
           pendingApproval: waitingApproval ? prev.pendingApproval : null,
         }))
+        onFinalized?.({
+          content: accumulatedContent,
+          status: finalStatus,
+          traceId: lastTraceId,
+        })
         if (!waitingApproval) {
           onDone?.(accumulatedContent)
         }
@@ -516,6 +604,7 @@ export const useChatStore = defineStore('chat', () => {
         status: 'error',
         pendingApproval: null,
       }))
+      onFinalized?.({ content: accumulatedContent, status: 'error', traceId: lastTraceId })
       finalizeStream(convId, assistantMsgId, false)
     }
 
@@ -523,9 +612,11 @@ export const useChatStore = defineStore('chat', () => {
       if (finished) return
       finished = true
       applySavedIds()
+      const finalStatus = waitingApproval ? 'waiting_approval' : 'done'
       updateMessageById(convId, assistantMsgId, (prev) => ({
-        status: prev.status === 'streaming' ? 'done' : prev.status,
+        status: prev.status === 'streaming' ? finalStatus : prev.status,
       }))
+      onFinalized?.({ content: accumulatedContent, status: finalStatus, traceId: lastTraceId })
       if (!waitingApproval) {
         onDone?.(accumulatedContent)
       }
@@ -545,6 +636,11 @@ export const useChatStore = defineStore('chat', () => {
     content: string,
     skipTitle = false,
     attachments?: ChatAttachmentItem[],
+    extraOpts?: {
+      runtime_overrides?: ChatRuntimeConfig
+      prompt_variables?: Record<string, string>
+      canvas_artifact_id?: string | null
+    },
   ): Promise<void> {
     return new Promise((resolve) => {
       if (isStreaming.value) {
@@ -584,6 +680,7 @@ export const useChatStore = defineStore('chat', () => {
       isStreaming.value = true
       streamingConversationId.value = convId
       streamingMessageId.value = assistantMsg.id
+      streamingPhase.value = { phase: 'connecting', label: '正在连接智能体...' }
       pendingStreamResolve = resolve
 
       let titled = false
@@ -615,6 +712,13 @@ export const useChatStore = defineStore('chat', () => {
           ...(attachments?.length ? { attachment_ids: attachments.map((a) => a.id) } : {}),
           ...(conv.folder_id ? { folder_id: conv.folder_id } : {}),
           ...(conv.prompt_id ? { prompt_id: conv.prompt_id } : {}),
+          ...(extraOpts?.runtime_overrides
+            ? { runtime_overrides: extraOpts.runtime_overrides }
+            : {}),
+          ...(extraOpts?.prompt_variables ? { prompt_variables: extraOpts.prompt_variables } : {}),
+          ...(extraOpts?.canvas_artifact_id
+            ? { canvas_artifact_id: extraOpts.canvas_artifact_id }
+            : {}),
         },
         handlers.onEvent,
         handlers.onError,
@@ -622,6 +726,148 @@ export const useChatStore = defineStore('chat', () => {
         handlers.onAbort,
       )
     })
+  }
+
+  function regenerateMessage(
+    assistantMsgId: string,
+    opts?: {
+      mode?: 'agent' | 'rag'
+      runtime_overrides?: ChatRuntimeConfig
+      canvas_artifact_id?: string | null
+    },
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      if (isStreaming.value) {
+        resolve()
+        return
+      }
+      const conv = activeConversation.value
+      if (!conv) {
+        resolve()
+        return
+      }
+      const idx = conv.messages.findIndex((m) => m.id === assistantMsgId)
+      if (idx === -1) {
+        resolve()
+        return
+      }
+      const targetMsg = conv.messages[idx]
+      if (targetMsg.role !== 'assistant' || !targetMsg.backendId) {
+        resolve()
+        return
+      }
+
+      const prevVariants: MessageVariant[] =
+        Array.isArray(targetMsg.variants) && targetMsg.variants.length > 0
+          ? [...targetMsg.variants]
+          : [
+              {
+                content: targetMsg.content,
+                model: targetMsg.model || '',
+                agent_id: targetMsg.agent_id ?? null,
+                agent_name: targetMsg.agent_name || '',
+                reasoning: targetMsg.reasoning || '',
+                sources: targetMsg.sources ? [...targetMsg.sources] : [],
+                steps: targetMsg.steps ? [...targetMsg.steps] : [],
+                usage: targetMsg.usage ? { ...targetMsg.usage } : {},
+                trace_id: targetMsg.trace_id ?? null,
+                status: targetMsg.status || 'done',
+                created_at: targetMsg.timestamp.toISOString(),
+              },
+            ]
+
+      const convId = conv.id
+      const regenMode = opts?.mode ?? (useAgentMode.value ? 'agent' : 'rag')
+      updateMessageById(convId, assistantMsgId, () => ({
+        content: '',
+        reasoning: '',
+        sources: [],
+        steps: [],
+        followups: [],
+        pendingApproval: null,
+        variants: prevVariants,
+        status: 'streaming',
+      }))
+
+      isStreaming.value = true
+      streamingConversationId.value = convId
+      streamingMessageId.value = assistantMsgId
+      streamingPhase.value = { phase: 'connecting', label: '正在重新生成回复...' }
+      pendingStreamResolve = resolve
+
+      const handlers = bindStreamHandlers(
+        convId,
+        null,
+        assistantMsgId,
+        '',
+        undefined,
+        ({ status, traceId }) => {
+          const curConv = findConversation(convId)
+          const curMsg = curConv?.messages.find((m) => m.id === assistantMsgId)
+          if (!curMsg) return
+          const newVar: MessageVariant = {
+            content: curMsg.content,
+            model: curMsg.model || '',
+            agent_id: curMsg.agent_id ?? null,
+            agent_name: curMsg.agent_name || '',
+            reasoning: curMsg.reasoning || '',
+            sources: curMsg.sources ? [...curMsg.sources] : [],
+            steps: curMsg.steps ? [...curMsg.steps] : [],
+            usage: curMsg.usage ? { ...curMsg.usage } : {},
+            trace_id: traceId ?? curMsg.trace_id ?? null,
+            status,
+            created_at: new Date().toISOString(),
+          }
+          const merged = [...prevVariants, newVar]
+          updateMessageById(convId, assistantMsgId, () => ({
+            variants: merged,
+            active_variant_index: merged.length - 1,
+          }))
+        },
+      )
+
+      currentAbortController = createChatStream(
+        {
+          message: '',
+          conversation_id: convId,
+          mode: regenMode,
+          kb_ids: [...selectedKbIds.value],
+          regenerate_message_id: targetMsg.backendId,
+          ...(conv.agent_id || selectedAgentId.value
+            ? { agent_id: conv.agent_id ?? selectedAgentId.value }
+            : {}),
+          ...(conv.prompt_id ? { prompt_id: conv.prompt_id } : {}),
+          ...(opts?.runtime_overrides ? { runtime_overrides: opts.runtime_overrides } : {}),
+          ...(opts?.canvas_artifact_id ? { canvas_artifact_id: opts.canvas_artifact_id } : {}),
+        },
+        handlers.onEvent,
+        handlers.onError,
+        handlers.onComplete,
+        handlers.onAbort,
+      )
+    })
+  }
+
+  async function switchMessageVariant(convId: string, msgId: string, variantIndex: number) {
+    const conv = findConversation(convId)
+    const msg = conv?.messages.find((m) => m.id === msgId)
+    if (!conv || !msg?.backendId) return
+    const updated = await switchMessageVariantApi(convId, msg.backendId, variantIndex)
+    const mapped = mapDtoToMessage(updated, msg.id)
+    updateMessageById(convId, msgId, () => mapped)
+  }
+
+  async function submitMessageFeedback(
+    convId: string,
+    msgId: string,
+    payload: { rating: 'up' | 'down' | null; reasons?: string[]; comment?: string },
+  ) {
+    const conv = findConversation(convId)
+    const msg = conv?.messages.find((m) => m.id === msgId)
+    if (!conv || !msg?.backendId) return null
+    const res = await updateMessageFeedbackApi(msg.backendId, payload)
+    updateMessageById(convId, msgId, () => ({ feedback: res.feedback }))
+    return res.feedback
   }
 
   function resumeApproval(msgId: string, approved: boolean, reason = ''): Promise<void> {
@@ -643,6 +889,8 @@ export const useChatStore = defineStore('chat', () => {
 
       const convId = conv.id
       const existingContent = msg.content || ''
+      const pendingTools = msg.pendingApproval?.tools ?? []
+      const toolNames = pendingTools.map((t) => t.name).join(', ') || '敏感工具调用'
       updateMessageById(convId, msgId, () => ({
         pendingApproval: null,
         status: 'streaming',
@@ -651,12 +899,41 @@ export const useChatStore = defineStore('chat', () => {
       isStreaming.value = true
       streamingConversationId.value = convId
       streamingMessageId.value = msgId
+      streamingPhase.value = {
+        phase: 'approval',
+        label: approved ? '审批已通过，继续执行...' : '审批已拒绝，正在整理回复...',
+      }
       pendingStreamResolve = resolve
 
-      const handlers = bindStreamHandlers(convId, null, msgId, existingContent)
+      const handlers = bindStreamHandlers(
+        convId,
+        null,
+        msgId,
+        existingContent,
+        undefined,
+        ({ status }) => {
+          if (status !== 'waiting_approval') {
+            updateMessageById(convId, msgId, () => ({
+              hitl: {
+                tool: toolNames,
+                title: '人工审批决议',
+                summary: `工具调用：${toolNames}${reason.trim() ? `（理由：${reason.trim()}）` : ''}`,
+                payload: Object.fromEntries(
+                  pendingTools.map((t, i) => [
+                    t.name || `tool_${i}`,
+                    JSON.stringify(t.args ?? {}).slice(0, 180),
+                  ]),
+                ),
+                status: approved ? 'approved' : 'rejected',
+                reason: reason.trim(),
+              },
+            }))
+          }
+        },
+      )
       currentAbortController = resumeChatStream(
         convId,
-        { approved, reason },
+        { approved, reason, ...(msg.backendId ? { message_id: msg.backendId } : {}) },
         handlers.onEvent,
         handlers.onError,
         handlers.onComplete,
@@ -672,6 +949,18 @@ export const useChatStore = defineStore('chat', () => {
     if (updated.agent_id !== undefined) conv.agent_id = updated.agent_id
     if (updated.mode === 'agent' || updated.mode === 'rag') conv.mode = updated.mode
     if (Array.isArray(updated.kb_ids)) conv.kb_ids = updated.kb_ids
+    if (updated.runtime_config && typeof updated.runtime_config === 'object') {
+      conv.runtime_config = updated.runtime_config
+    }
+    if (updated.forked_from_conversation_id !== undefined) {
+      conv.forked_from_conversation_id = updated.forked_from_conversation_id
+    }
+    if (updated.forked_from_message_id !== undefined) {
+      conv.forked_from_message_id = updated.forked_from_message_id
+    }
+    if (updated.checkpoint_epoch !== undefined) {
+      conv.checkpoint_epoch = updated.checkpoint_epoch
+    }
     if (updated.is_pinned !== undefined) conv.is_pinned = Boolean(updated.is_pinned)
     if (updated.is_archived !== undefined) conv.is_archived = Boolean(updated.is_archived)
     if (updated.archived_at !== undefined) conv.archived_at = updated.archived_at
@@ -716,6 +1005,10 @@ export const useChatStore = defineStore('chat', () => {
         : inherit
           ? []
           : [...selectedKbIds.value],
+      runtime_config: created.runtime_config ?? {},
+      forked_from_conversation_id: created.forked_from_conversation_id ?? null,
+      forked_from_message_id: created.forked_from_message_id ?? null,
+      checkpoint_epoch: created.checkpoint_epoch ?? 0,
       is_pinned: Boolean(created.is_pinned),
       is_archived: Boolean(created.is_archived),
       archived_at: created.archived_at ?? null,
@@ -734,6 +1027,32 @@ export const useChatStore = defineStore('chat', () => {
       syncComposerFromConversation(conv)
     }
     return conv.id
+  }
+
+  async function forkConversation(
+    convId: string,
+    upToMessageId?: number | null,
+    title?: string,
+    copyArtifact = false,
+  ): Promise<string> {
+    const created = await forkConversationApi(convId, {
+      ...(upToMessageId ? { up_to_message_id: upToMessageId } : {}),
+      ...(title ? { title } : {}),
+      copy_artifact: copyArtifact,
+    })
+    mergeServerConvs([created], false)
+    sortConversations()
+    await selectConversation(created.conversation_id)
+    return created.conversation_id
+  }
+
+  async function updateRuntimeConfig(convId: string, patch: ChatRuntimeConfig | null) {
+    const updated = await updateConversationMeta(convId, { runtime_config: patch })
+    const target = findConversation(convId)
+    if (target) {
+      applyServerSummary(target, updated)
+    }
+    return updated
   }
 
   async function switchConversationAgent(convId: string, agentId: string | null) {
@@ -919,6 +1238,7 @@ export const useChatStore = defineStore('chat', () => {
     isStreaming,
     streamingConversationId,
     streamingMessageId,
+    streamingPhase,
     useAgentMode,
     selectedKbIds,
     selectedAgentId,
@@ -932,6 +1252,8 @@ export const useChatStore = defineStore('chat', () => {
     moveConversation,
     switchConversationAgent,
     setConversationPrompt,
+    updateRuntimeConfig,
+    forkConversation,
     togglePinConversation,
     archiveConversation,
     unarchiveConversation,
@@ -941,6 +1263,9 @@ export const useChatStore = defineStore('chat', () => {
     resetConversations,
     addMessage,
     sendMessage,
+    regenerateMessage,
+    switchMessageVariant,
+    submitMessageFeedback,
     resumeApproval,
     resolveMessageHitl,
     stopStreaming,
@@ -951,5 +1276,6 @@ export const useChatStore = defineStore('chat', () => {
     toggleKbSelection,
     clearSelectedKbs,
     deleteMessages,
+    clearMessages,
   }
 })

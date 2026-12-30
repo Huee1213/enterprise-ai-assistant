@@ -58,3 +58,27 @@ async def close_checkpointer() -> None:
             pass
         _pool = None
     _saver = None
+
+
+def make_thread_id(conversation_id: str, checkpoint_epoch: int = 0) -> str:
+    """Derive a LangGraph thread_id isolated by checkpoint_epoch."""
+    epoch = int(checkpoint_epoch or 0)
+    return conversation_id if epoch <= 0 else f"{conversation_id}:ep{epoch}"
+
+
+async def clear_thread_state(thread_id: str) -> None:
+    """Best-effort cleanup of persisted checkpoints for a thread_id."""
+    if not thread_id:
+        return
+    saver = get_checkpointer()
+    try:
+        adelete = getattr(saver, "adelete_thread", None)
+        if callable(adelete):
+            await adelete(thread_id)
+            return
+        sync_delete = getattr(saver, "delete_thread", None)
+        if callable(sync_delete):
+            sync_delete(thread_id)
+    except Exception as exc:
+        logger.debug("checkpointer_clear_thread_skipped", thread_id=thread_id, error=str(exc)[:120])
+

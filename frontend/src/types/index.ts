@@ -20,12 +20,76 @@ export interface ApprovalPayload {
   tools: ApprovalToolCall[]
 }
 
+export interface ChatRuntimeConfig {
+  model?: string | null
+  temperature?: number | null
+  max_tokens?: number | null
+  enable_web_search?: boolean | null
+  strict_citation?: boolean | null
+  enable_memory?: boolean | null
+  include_canvas_context?: boolean | null
+}
+
+export interface ChatRecommendedModel {
+  id: string
+  display_name: string
+  provider: string
+  input_price_per_m: number
+  output_price_per_m: number
+  is_default?: boolean
+}
+
+export interface ChatMetaOption {
+  key: string
+  label: string
+  description?: string
+}
+
+export interface ChatMeta {
+  default_model: string
+  llm_provider: string
+  llm_configured: boolean
+  enable_web_search: boolean
+  enable_hitl: boolean
+  hitl_enforced: boolean
+  recommended_models: ChatRecommendedModel[]
+  feedback_reasons: ChatMetaOption[]
+  canvas_ai_actions: ChatMetaOption[]
+}
+
+export interface MessageFeedback {
+  rating: 'up' | 'down'
+  reasons?: string[]
+  comment?: string
+  updated_at?: string
+}
+
+export interface MessageVariant {
+  content: string
+  model?: string
+  agent_id?: string | null
+  agent_name?: string
+  reasoning?: string
+  sources?: Source[]
+  steps?: AgentStep[]
+  usage?: TokenUsage
+  trace_id?: string | null
+  status?: 'streaming' | 'done' | 'stopped' | 'error' | 'waiting_approval'
+  created_at?: string
+}
+
+export interface ChatDiffLine {
+  type: 'equal' | 'add' | 'remove'
+  text: string
+}
+
 export interface MessageHitl {
   tool: string
   title: string
   summary: string
   payload: Record<string, string>
   status: 'pending' | 'approved' | 'rejected'
+  reason?: string
 }
 
 export interface ChatAttachmentItem {
@@ -45,8 +109,11 @@ export interface ChatAttachmentItem {
 export interface Message {
   id: string
   role: 'user' | 'assistant' | 'system'
+  agent_id?: string | null
+  agent_name?: string
   content: string
   model?: string
+  trace_id?: string | null
   timestamp: Date
   sources?: Source[]
   attachments?: ChatAttachmentItem[]
@@ -55,12 +122,20 @@ export interface Message {
   usage?: TokenUsage
   hitl?: MessageHitl | null
   pendingApproval?: ApprovalPayload | null
+  feedback?: MessageFeedback | null
+  variants?: MessageVariant[]
+  active_variant_index?: number
+  followups?: string[]
+  edited_at?: string | null
   backendId?: number
-  status?: 'streaming' | 'done' | 'stopped' | 'error'
+  status?: 'streaming' | 'done' | 'stopped' | 'error' | 'waiting_approval'
 }
 
 export interface Source {
+  source_type?: 'kb' | 'web' | 'attachment'
   source: string
+  title?: string
+  url?: string
   content: string
   kb_id?: string
   kb_name?: string
@@ -84,6 +159,7 @@ export interface AgentStep {
   name?: string
   source?: string
   server_name?: string
+  meta?: string
   ts?: number
 }
 
@@ -96,6 +172,10 @@ export interface Conversation {
   folder_id?: string | null
   agent_id?: string | null
   prompt_id?: string | null
+  runtime_config?: ChatRuntimeConfig
+  forked_from_conversation_id?: string | null
+  forked_from_message_id?: number | null
+  checkpoint_epoch?: number
   is_pinned?: boolean
   is_archived?: boolean
   archived_at?: string | null
@@ -114,6 +194,10 @@ export interface ChatRequest {
   folder_id?: string | null
   agent_id?: string | null
   prompt_id?: string | null
+  prompt_variables?: Record<string, string>
+  runtime_overrides?: ChatRuntimeConfig
+  canvas_artifact_id?: string | null
+  regenerate_message_id?: number | null
 }
 
 export interface ChatResponse {
@@ -122,6 +206,7 @@ export interface ChatResponse {
   sources: Source[]
   steps?: AgentStep[]
   usage?: TokenUsage
+  trace_id?: string | null
 }
 
 export interface ChatSuggestion {
@@ -139,6 +224,10 @@ export interface ConversationSummaryItem {
   title: string
   mode?: 'agent' | 'rag'
   kb_ids?: string[]
+  runtime_config?: ChatRuntimeConfig
+  forked_from_conversation_id?: string | null
+  forked_from_message_id?: number | null
+  checkpoint_epoch?: number
   is_pinned?: boolean
   is_archived?: boolean
   archived_at?: string | null
@@ -150,26 +239,124 @@ export interface ConversationSummaryItem {
 export interface ConversationMessageDTO {
   id: number
   role: string
+  agent_id?: string | null
+  agent_name?: string
   model?: string
+  trace_id?: string | null
+  status?: 'streaming' | 'done' | 'stopped' | 'error' | 'waiting_approval'
   content: string
   reasoning?: string
   sources?: Source[]
   attachments?: ChatAttachmentItem[]
   steps?: AgentStep[]
   hitl?: MessageHitl | null
+  pending_approval?: ApprovalPayload | null
+  feedback?: MessageFeedback | null
+  variants?: MessageVariant[]
+  active_variant_index?: number
+  followups?: string[]
   usage?: TokenUsage
+  edited_at?: string | null
   metadata?: string
   timestamp: string
+}
+
+export interface UserMemoryItem {
+  id: number
+  content: string
+  updated_at: string
+}
+
+export interface ConversationContextResponse {
+  conversation_id: string
+  mode: 'agent' | 'rag'
+  checkpoint_epoch: number
+  runtime_config: ChatRuntimeConfig
+  workspace_policy: { name: string; hitl_enforced: boolean }
+  global_defaults: {
+    model: string
+    temperature?: number | null
+    max_tokens?: number | null
+    enable_web_search: boolean
+    strict_citation: boolean
+  }
+  agent: { id: string; name: string; model: string; strict_citation: boolean } | null
+  folder: { id: string; name: string; has_instructions: boolean; system_prompt: string } | null
+  prompt: { id: string; name: string; current_version: number } | null
+  knowledge_bases: { id: string; name: string; visibility: string }[]
+  active_attachments: ChatAttachmentItem[]
+  canvas_artifact: {
+    id: string
+    title: string
+    active_version: number
+    char_count: number
+  } | null
+  summary: { id?: number; summary: string; updated_at: string } | null
+  memories: UserMemoryItem[]
+  stats: {
+    message_count: number
+    total_tokens: number
+    cost_usd_micros: number
+    llm_calls: number
+  }
+}
+
+export interface ChatToEvalPayload {
+  dataset_id?: string | null
+  new_dataset_name?: string
+  category?: string
+  query?: string
+  expected?: string
+  context_hint?: string
+  kb_ids?: string[]
+  tags?: string[]
+}
+
+export interface ChatToEvalResult {
+  dataset_id: string
+  dataset_name: string
+  created_dataset: boolean
+  case_id: string
+  case_count: number
+}
+
+export interface ArtifactDiffResponse {
+  artifact_id: string
+  from_version: string
+  from_label: string
+  to_version: string
+  to_label: string
+  from_markdown: string
+  to_markdown: string
+  diff_lines: ChatDiffLine[]
+  added_lines: number
+  removed_lines: number
+}
+
+export interface ArtifactAiEditResponse {
+  artifact_id: string
+  action: string
+  original_markdown: string
+  revised_markdown: string
+  revised_html: string
+  summary: string
+  model: string
+  usage: TokenUsage
+  diff_lines: ChatDiffLine[]
+  added_lines: number
+  removed_lines: number
 }
 
 export interface SSEEvent {
   event:
     | 'meta'
+    | 'status'
     | 'token'
     | 'sources'
     | 'steps'
     | 'step'
     | 'reasoning'
+    | 'followups'
     | 'usage'
     | 'approval_required'
     | 'trace_id'

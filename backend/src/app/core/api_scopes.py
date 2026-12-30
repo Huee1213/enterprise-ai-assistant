@@ -316,8 +316,11 @@ def resolve_route_policy(method: str, path: str) -> tuple[str, list[str]]:
     if _prefix_match(p, "/api/v1/artifacts") and p.endswith("/save-to-kb") and m == "POST":
         return ("require_all", ["chat:write", "knowledge:write"])
 
+    if _prefix_match(p, "/api/v1/chat/messages") and p.endswith("/to-eval") and m == "POST":
+        return ("require_all", ["chat:read", "evals:write"])
+
     if m == "GET" and (
-        p == "/api/v1/chat/search"
+        p in ("/api/v1/chat/search", "/api/v1/chat/meta", "/api/v1/chat/memories")
         or _prefix_match(p, "/api/v1/chat/conversations")
         or _prefix_match(p, "/api/v1/folders")
         or _prefix_match(p, "/api/v1/artifacts")

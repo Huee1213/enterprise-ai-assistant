@@ -8,15 +8,17 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 import structlog
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from langchain_core.messages import HumanMessage, SystemMessage
 from sqlalchemy import delete, desc, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agent import graph as agent_graph
+from app.agent.checkpointer import clear_thread_state, make_thread_id
 from app.agent.llm_factory import build_chat_model
 from app.api.deps import get_current_user
 from app.core.config import settings
@@ -39,17 +41,25 @@ from app.schemas import (
     ChatRequest,
     ConversationUpdateRequest,
     CreateConversationRequest,
+    ForkConversationRequest,
+    MessageFeedbackRequest,
+    MessageToEvalRequest,
     MoveConversationFolderRequest,
     ResolveHitlRequest,
     ResumeChatRequest,
     SaveTitleRequest,
+    SwitchVariantRequest,
     TitleRequest,
+    UserMemoryCreateRequest,
+    UserMemoryUpdateRequest,
 )
 from app.services import (
     agent_service,
     api_key_service,
+    artifact_service,
     attachment_service,
     audit_service,
+    chat_service,
     config_service,
     folder_service,
     memory_service,
@@ -70,21 +80,7 @@ def _sse(event: str, data: Any) -> str:
 
 
 def _serialize_conversation_summary(c: Conversation, message_count: int = 0) -> dict[str, Any]:
-    return {
-        "conversation_id": c.id,
-        "folder_id": c.folder_id,
-        "agent_id": getattr(c, "agent_id", None),
-        "prompt_id": c.prompt_id,
-        "title": c.title,
-        "mode": c.mode,
-        "kb_ids": c.kb_ids if isinstance(c.kb_ids, list) else [],
-        "is_pinned": bool(c.is_pinned),
-        "is_archived": bool(c.is_archived),
-        "archived_at": c.archived_at.isoformat() if c.archived_at else None,
-        "message_count": int(message_count),
-        "created_at": c.created_at.isoformat() if c.created_at else "",
-        "latest": c.updated_at.isoformat() if c.updated_at else "",
-    }
+    return chat_service.serialize_conversation_summary(c, message_count)
 
 
 async def _apply_workspace_policies(
@@ -119,6 +115,7 @@ async def _apply_prompt_context(
     conv: Conversation,
     cfg: dict[str, Any],
     explicit_prompt_id: str | None = None,
+    variable_values: dict[str, str] | None = None,
 ) -> tuple[dict[str, Any], str | None, str]:
     """Load, ACL-check, render, and apply a bound PromptTemplate into runtime cfg."""
     target_pid = (explicit_prompt_id or "").strip() or (getattr(conv, "prompt_id", None) or "").strip()
@@ -129,7 +126,7 @@ async def _apply_prompt_context(
     ).scalar_one_or_none()
     if not p or not prompt_service.can_user_read_prompt(p, current_user):
         return cfg, None, ""
-    rendered = prompt_service.resolve_render_payload(p)
+    rendered = prompt_service.resolve_render_payload(p, variable_values=variable_values)
     out = dict(cfg)
     out["prompt_id"] = p.id
     out["prompt_name"] = p.name
@@ -141,6 +138,53 @@ async def _apply_prompt_context(
     if mc.get("max_tokens"):
         out["llm_max_tokens"] = int(mc["max_tokens"])
     return out, p.id, p.name
+
+
+async def _apply_canvas_context(
+    db: AsyncSession,
+    user_id: str,
+    conv_id: str,
+    cfg: dict[str, Any],
+    canvas_artifact_id: str | None = None,
+) -> dict[str, Any]:
+    if not cfg.get("include_canvas_context"):
+        return cfg
+    stmt = select(Artifact).where(Artifact.user_id == user_id)
+    clean_aid = (canvas_artifact_id or "").strip()
+    if clean_aid:
+        stmt = stmt.where(Artifact.id == clean_aid)
+    else:
+        stmt = stmt.where(Artifact.conversation_id == conv_id).order_by(desc(Artifact.updated_at)).limit(1)
+    art = (await db.execute(stmt)).scalar_one_or_none()
+    if not art:
+        return cfg
+    md = (art.content_markdown or "").strip() or artifact_service.html_to_markdown_simple(
+        art.content_html or ""
+    )
+    if not md:
+        return cfg
+    out = dict(cfg)
+    out["canvas_context"] = f"文档标题：{art.title}\n\n{md}"[:12000]
+    return out
+
+
+async def _bump_conversation_epoch(db: AsyncSession, conv_id: str, user_id: str) -> str | None:
+    conv = (
+        await db.execute(
+            select(Conversation).where(Conversation.id == conv_id, Conversation.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    if not conv:
+        return None
+    old_thread = make_thread_id(conv.id, int(getattr(conv, "checkpoint_epoch", 0) or 0))
+    conv.checkpoint_epoch = int(getattr(conv, "checkpoint_epoch", 0) or 0) + 1
+    conv.updated_at = datetime.now(UTC)
+    await db.commit()
+    try:
+        await clear_thread_state(old_thread)
+    except Exception:
+        pass
+    return old_thread
 
 
 async def _ensure_conversation(
@@ -276,7 +320,7 @@ async def chat_stream(
     mode = "rag" if body.mode == "rag" else "agent"
     base_cfg = await config_service.get_effective_config(db)
 
-    # Resolve existing conversation first (if any) so agent_id can be inherited from conv or folder
+    # Resolve existing conversation first (if any) so agent_id/runtime_config can be inherited
     existing_conv: Conversation | None = None
     if body.conversation_id and body.conversation_id.strip():
         existing_conv = (
@@ -287,6 +331,48 @@ async def chat_stream(
                 )
             )
         ).scalar_one_or_none()
+
+    regen_target_msg: Message | None = None
+    regen_user_msg: Message | None = None
+    if body.regenerate_message_id:
+        regen_target_msg = (
+            await db.execute(
+                select(Message).where(
+                    Message.id == body.regenerate_message_id,
+                    Message.user_id == user_id,
+                    Message.role == "assistant",
+                )
+            )
+        ).scalar_one_or_none()
+        if not regen_target_msg:
+            raise NotFoundError("待重新生成的消息不存在")
+        if existing_conv is None or existing_conv.id != regen_target_msg.conversation_id:
+            existing_conv = (
+                await db.execute(
+                    select(Conversation).where(
+                        Conversation.id == regen_target_msg.conversation_id,
+                        Conversation.user_id == user_id,
+                    )
+                )
+            ).scalar_one_or_none()
+        if not existing_conv:
+            raise NotFoundError("所属对话不存在")
+        regen_user_msg = (
+            await db.execute(
+                select(Message)
+                .where(
+                    Message.conversation_id == existing_conv.id,
+                    Message.user_id == user_id,
+                    Message.role == "user",
+                    Message.id < regen_target_msg.id,
+                )
+                .order_by(desc(Message.id))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if not regen_user_msg and not body.message.strip():
+            raise BadRequestError("未找到对应的用户提问")
+
     target_folder_id = (
         body.folder_id
         if body.folder_id is not None
@@ -313,53 +399,99 @@ async def chat_stream(
         current_user,
         requested_kb_ids=body.kb_ids or None,
     )
+
+    conv_rc = (
+        existing_conv.runtime_config
+        if existing_conv and isinstance(getattr(existing_conv, "runtime_config", None), dict)
+        else {}
+    )
+    cfg, _effective_rc = chat_service.apply_runtime_overrides(cfg, conv_rc, body.runtime_overrides)
     api_key_service.ensure_api_key_model_allowed(current_user, str(cfg.get("llm_model") or ""))
 
     conv = await _ensure_conversation(
         db,
         user_id=user_id,
-        conversation_id=body.conversation_id,
+        conversation_id=(existing_conv.id if existing_conv else body.conversation_id),
         mode=mode,
         kb_ids=allowed_kb_ids,
         folder_id=body.folder_id,
         agent_id=active_agent.id if active_agent else None,
         prompt_id=body.prompt_id,
     )
+
+    if regen_target_msg is not None:
+        old_thread = make_thread_id(conv.id, int(getattr(conv, "checkpoint_epoch", 0) or 0))
+        conv.checkpoint_epoch = int(getattr(conv, "checkpoint_epoch", 0) or 0) + 1
+        await db.commit()
+        await db.refresh(conv)
+        try:
+            await clear_thread_state(old_thread)
+        except Exception:
+            pass
+
+    thread_id = make_thread_id(conv.id, int(getattr(conv, "checkpoint_epoch", 0) or 0))
     cfg = await _apply_folder_context(db, user_id, conv, cfg)
     cfg, applied_prompt_id, applied_prompt_name = await _apply_prompt_context(
-        db, current_user, conv, cfg, explicit_prompt_id=body.prompt_id
+        db,
+        current_user,
+        conv,
+        cfg,
+        explicit_prompt_id=body.prompt_id,
+        variable_values=body.prompt_variables,
     )
+    cfg = await _apply_canvas_context(db, user_id, conv.id, cfg, body.canvas_artifact_id)
     cfg = await _apply_workspace_policies(db, user_id, cfg)
+
     current_attachments = (
         await attachment_service.load_attachments(user_id, body.attachment_ids)
         if body.attachment_ids
         else []
     )
-    effective_message = body.message.strip() or (
-        "请解析并解读我上传的文件夹内容，梳理结构与核心要点。"
-        if len(current_attachments) > 1
-        else "请解析并解读我上传的文件内容，提炼核心要点。"
-    )
+    if regen_target_msg is not None:
+        effective_message = body.message.strip() or (regen_user_msg.content if regen_user_msg else "")
+    else:
+        effective_message = body.message.strip() or (
+            "请解析并解读我上传的文件夹内容，梳理结构与核心要点。"
+            if len(current_attachments) > 1
+            else "请解析并解读我上传的文件内容，提炼核心要点。"
+        )
     if current_attachments:
         await attachment_service.remember_conversation_attachments(
             user_id, conv.id, [str(a["id"]) for a in current_attachments]
         )
 
-    memory_context = await memory_service.build_memory_context(db, user_id, conv.id)
-    recent_history = await memory_service.get_recent_history(db, conv.id, user_id, limit=8)
-
-    # Persist user message immediately so history stays consistent
-    user_msg = Message(
-        conversation_id=conv.id,
-        user_id=user_id,
-        role="user",
-        content=effective_message,
-        sources=attachment_service.to_message_attachment_meta(current_attachments),
+    enable_memory = bool(cfg.get("enable_memory", True))
+    memory_context = (
+        await memory_service.build_memory_context(db, user_id, conv.id) if enable_memory else ""
     )
-    db.add(user_msg)
-    await db.commit()
-    await db.refresh(user_msg)
-    user_msg_id = user_msg.id
+    if regen_target_msg is not None and regen_user_msg is not None:
+        hist_rows = (
+            await db.execute(
+                select(Message)
+                .where(
+                    Message.conversation_id == conv.id,
+                    Message.user_id == user_id,
+                    Message.id < regen_user_msg.id,
+                )
+                .order_by(desc(Message.id))
+                .limit(8)
+            )
+        ).scalars().all()
+        recent_history = [{"role": m.role, "content": m.content} for m in reversed(hist_rows)]
+        user_msg_id: int | None = regen_user_msg.id
+    else:
+        recent_history = await memory_service.get_recent_history(db, conv.id, user_id, limit=8)
+        user_msg = Message(
+            conversation_id=conv.id,
+            user_id=user_id,
+            role="user",
+            content=effective_message,
+            sources=attachment_service.to_message_attachment_meta(current_attachments),
+        )
+        db.add(user_msg)
+        await db.commit()
+        await db.refresh(user_msg)
+        user_msg_id = user_msg.id
 
     has_live_llm = bool(str(cfg.get("llm_api_key") or "").strip()) or (
         str(cfg.get("llm_provider") or "").lower() == "ollama"
@@ -376,24 +508,29 @@ async def chat_stream(
     att_context, att_images, att_sources = attachment_service.build_attachment_prompt_payload(
         attachments_for_turn
     )
+    regen_msg_db_id = regen_target_msg.id if regen_target_msg is not None else None
+    resolved_agent_id = agent_meta.get("agent_id")
+    resolved_agent_name = str(agent_meta.get("agent_name") or "")
 
     async def _gen() -> AsyncGenerator[str, None]:
         run_id = str(uuid.uuid4())
+        active_model = str(cfg.get("llm_model") or ("gpt-4.1" if mode == "agent" else "gpt-4.1-mini"))
         yield _sse(
             "meta",
             {
                 "conversation_id": conv.id,
                 "run_id": run_id,
-                "model": cfg.get("llm_model", ""),
+                "model": active_model,
                 "mode": mode,
                 "kb_ids": allowed_kb_ids,
                 "folder_id": conv.folder_id,
                 "folder_instructions_applied": bool(cfg.get("folder_system_prompt")),
-                "agent_id": agent_meta.get("agent_id"),
-                "agent_name": agent_meta.get("agent_name"),
+                "agent_id": resolved_agent_id,
+                "agent_name": resolved_agent_name,
                 "agent_version": agent_meta.get("agent_version"),
                 "prompt_id": applied_prompt_id,
                 "prompt_name": applied_prompt_name or None,
+                "thread_id": thread_id,
             },
         )
         summary: dict[str, Any] = {
@@ -402,19 +539,97 @@ async def chat_stream(
             "sources": [],
             "steps": [],
             "interrupted": False,
+            "pending_approval": None,
             "usage": {},
         }
+        partial_sink: dict[str, Any] = {}
         error_msg = ""
-        active_model = str(cfg.get("llm_model") or ("gpt-4.1" if mode == "agent" else "gpt-4.1-mini"))
+        persisted_stopped = False
+
+        async def _persist_stopped_partial() -> None:
+            nonlocal persisted_stopped
+            if persisted_stopped:
+                return
+            persisted_stopped = True
+            partial_answer = str(partial_sink.get("answer") or "").strip()
+            partial_reasoning = str(partial_sink.get("reasoning") or "")
+            partial_sources = list(partial_sink.get("sources") or [])
+            partial_steps = list(partial_sink.get("steps") or [])
+            partial_usage = dict(partial_sink.get("usage") or {})
+            try:
+                async with AsyncSessionLocal() as stop_db:
+                    trace_id = await audit_service.record_llm_usage(
+                        stop_db,
+                        user_id=user_id,
+                        username=username,
+                        conversation_id=conv.id,
+                        agent_id=resolved_agent_id,
+                        prompt_id=applied_prompt_id or body.prompt_id,
+                        api_key_id=current_user.get("api_key_id"),
+                        mode=mode,
+                        provider=str(cfg.get("llm_provider") or ""),
+                        model=active_model,
+                        prompt_tokens=int(partial_usage.get("prompt_tokens") or 0),
+                        completion_tokens=int(partial_usage.get("completion_tokens") or 0),
+                        total_tokens=int(partial_usage.get("total_tokens") or 0),
+                        ttft_ms=int(partial_usage.get("ttft_ms") or 0),
+                        latency_ms=int(partial_usage.get("latency_ms") or 0),
+                        tool_calls_count=int(partial_usage.get("tool_calls_count") or 0),
+                        status="stopped",
+                        query_preview=effective_message[:280],
+                        response_preview=partial_answer[:600],
+                    )
+                    if regen_msg_db_id is not None:
+                        target = (
+                            await stop_db.execute(
+                                select(Message).where(
+                                    Message.id == regen_msg_db_id, Message.user_id == user_id
+                                )
+                            )
+                        ).scalar_one_or_none()
+                        if target:
+                            variant = chat_service.build_variant_snapshot(
+                                content=partial_answer or "已停止生成",
+                                model=active_model,
+                                agent_id=resolved_agent_id,
+                                agent_name=resolved_agent_name,
+                                reasoning=partial_reasoning,
+                                sources=partial_sources,
+                                steps=partial_steps,
+                                usage=partial_usage,
+                                trace_id=trace_id,
+                                status="stopped",
+                            )
+                            chat_service.append_message_variant(target, variant)
+                            await stop_db.commit()
+                    else:
+                        stop_db.add(
+                            Message(
+                                conversation_id=conv.id,
+                                user_id=user_id,
+                                role="assistant",
+                                agent_id=resolved_agent_id,
+                                agent_name=resolved_agent_name,
+                                model=active_model,
+                                trace_id=trace_id,
+                                status="stopped",
+                                content=partial_answer or "已停止生成",
+                                reasoning=partial_reasoning,
+                                sources=partial_sources,
+                                steps=partial_steps,
+                                usage=partial_usage,
+                            )
+                        )
+                        await stop_db.commit()
+            except Exception as exc:
+                logger.debug("persist_stopped_partial_failed", error=str(exc)[:120])
+
         try:
             async with AsyncSessionLocal() as stream_db:
                 if not has_live_llm:
                     import time
 
                     t0 = time.perf_counter()
-                    active_model = str(
-                        cfg.get("llm_model") or ("gpt-4.1" if mode == "agent" else "gpt-4.1-mini")
-                    )
                     if attachments_for_turn:
                         sources_out = list(att_sources)
                         reply_text = attachment_service.build_offline_attachment_reply(
@@ -423,7 +638,9 @@ async def chat_stream(
                         first_step_name = "Chat Attachment Parser"
                         first_step_kind = "parser"
                         first_step_meta = f"已解析 {len(attachments_for_turn)} 个临时附件"
+                        yield _sse("status", {"phase": "parser", "label": "正在解析临时附件..."})
                     else:
+                        yield _sse("status", {"phase": "retrieving", "label": "正在检索企业知识库..."})
                         hits = await retrieval_service.retrieve(
                             stream_db,
                             query=effective_message,
@@ -436,13 +653,21 @@ async def chat_stream(
                         sources_out = [
                             {
                                 "index": idx + 1,
+                                "source_type": "kb",
                                 "source": h["source"],
+                                "kb_id": h.get("kb_id"),
                                 "kb_name": h["kb_name"],
+                                "doc_id": h.get("doc_id"),
                                 "chunk_index": h["chunk_index"],
                                 "score": round(
                                     max(float(h.get("lex_score") or 0.0), float(h.get("score") or 0.0)),
                                     3,
                                 ),
+                                "vec_score": float(h.get("vec_score") or 0.0),
+                                "lex_score": float(h.get("lex_score") or 0.0),
+                                "rrf_score": float(h.get("rrf_score") or 0.0),
+                                "rerank_score": h.get("rerank_score"),
+                                "match_type": h.get("match_type") or "keyword",
                                 "content": h["content"],
                             }
                             for idx, h in enumerate(hits)
@@ -471,10 +696,16 @@ async def chat_stream(
                         first_step_kind = "retrieval"
                         first_step_meta = f"命中 {len(sources_out)} 条切片"
                     if sources_out:
+                        partial_sink["sources"] = list(sources_out)
                         yield _sse("sources", sources_out)
+                    yield _sse("status", {"phase": "generating", "label": "正在生成回复..."})
                     ttft_ms = max(25, int((time.perf_counter() - t0) * 1000) + 45)
+                    acc = ""
                     for i in range(0, len(reply_text), 12):
-                        yield _sse("token", reply_text[i : i + 12])
+                        chunk_txt = reply_text[i : i + 12]
+                        acc += chunk_txt
+                        partial_sink["answer"] = acc
+                        yield _sse("token", chunk_txt)
                         await asyncio.sleep(0.015)
                     latency_ms = max(ttft_ms + 80, int((time.perf_counter() - t0) * 1000) + 120)
                     p_tok = max(24, len(effective_message) * 2)
@@ -487,19 +718,22 @@ async def chat_stream(
                             {
                                 "name": first_step_name,
                                 "kind": first_step_kind,
-                                "startMs": 0,
-                                "durationMs": max(15, ttft_ms - 25),
+                                "source": first_step_kind,
+                                "start_ms": 0,
+                                "duration_ms": max(15, ttft_ms - 25),
                                 "meta": first_step_meta,
                             },
                             {
                                 "name": f"Response Stream ({active_model})",
                                 "kind": "llm",
-                                "startMs": ttft_ms,
-                                "durationMs": max(40, latency_ms - ttft_ms),
+                                "source": "llm",
+                                "start_ms": ttft_ms,
+                                "duration_ms": max(40, latency_ms - ttft_ms),
                                 "meta": f"{c_tok} completion tokens",
                             },
                         ],
                         "interrupted": False,
+                        "pending_approval": None,
                         "usage": {
                             "prompt_tokens": p_tok,
                             "completion_tokens": c_tok,
@@ -509,6 +743,7 @@ async def chat_stream(
                             "tool_calls_count": 1 if sources_out else 0,
                         },
                     }
+                    partial_sink.update(summary)
                 else:
                     source_gen = (
                         agent_graph.stream_rag_turn(
@@ -521,6 +756,7 @@ async def chat_stream(
                             attachment_context=att_context,
                             attachment_images=att_images,
                             attachment_sources=att_sources,
+                            partial_sink=partial_sink,
                         )
                         if mode == "rag"
                         else agent_graph.stream_agent_turn(
@@ -534,6 +770,8 @@ async def chat_stream(
                             attachment_context=att_context,
                             attachment_images=att_images,
                             attachment_sources=att_sources,
+                            thread_id=thread_id,
+                            partial_sink=partial_sink,
                         )
                     )
                     async for ev, data in source_gen:
@@ -541,7 +779,14 @@ async def chat_stream(
                             summary = data
                         else:
                             yield _sse(ev, data)
-        except (GeneratorExit, asyncio.CancelledError):
+        except asyncio.CancelledError:
+            await asyncio.shield(_persist_stopped_partial())
+            raise
+        except GeneratorExit:
+            try:
+                asyncio.get_running_loop().create_task(_persist_stopped_partial())
+            except RuntimeError:
+                pass
             return
         except Exception as exc:
             error_msg = str(exc)[:300]
@@ -552,31 +797,38 @@ async def chat_stream(
         if usage:
             yield _sse("usage", usage)
 
-        assistant_msg_id: int | None = None
-        async with AsyncSessionLocal() as save_db:
-            if not summary.get("interrupted") and (summary.get("answer") or error_msg):
-                amsg = Message(
-                    conversation_id=conv.id,
-                    user_id=user_id,
-                    role="assistant",
-                    model=active_model,
-                    content=summary.get("answer") or f"[处理出错] {error_msg}",
-                    reasoning=summary.get("reasoning") or "",
-                    sources=summary.get("sources") or [],
-                    steps=summary.get("steps") or [],
-                    usage=usage,
-                )
-                save_db.add(amsg)
-                await save_db.commit()
-                await save_db.refresh(amsg)
-                assistant_msg_id = amsg.id
+        is_interrupted = bool(summary.get("interrupted"))
+        followups: list[str] = []
+        if not is_interrupted and not error_msg and (summary.get("answer") or "").strip():
+            followups = await chat_service.generate_followups(
+                cfg,
+                query=effective_message,
+                answer=str(summary.get("answer") or ""),
+                sources=summary.get("sources") or [],
+            )
+            if followups:
+                yield _sse("followups", followups)
 
-            await audit_service.record_llm_usage(
+        assistant_msg_id: int | None = None
+        variants_count = 0
+        active_variant_index = 0
+        trace_id: str | None = None
+        msg_status = (
+            "error" if error_msg else ("waiting_approval" if is_interrupted else "done")
+        )
+        msg_content = (
+            summary.get("answer")
+            or (f"[处理出错] {error_msg}" if error_msg else "")
+        )
+        pending_approval = summary.get("pending_approval") if is_interrupted else None
+
+        async with AsyncSessionLocal() as save_db:
+            trace_id = await audit_service.record_llm_usage(
                 save_db,
                 user_id=user_id,
                 username=username,
                 conversation_id=conv.id,
-                agent_id=agent_meta.get("agent_id"),
+                agent_id=resolved_agent_id,
                 prompt_id=applied_prompt_id or body.prompt_id,
                 api_key_id=current_user.get("api_key_id"),
                 mode=mode,
@@ -588,19 +840,21 @@ async def chat_stream(
                 ttft_ms=int(usage.get("ttft_ms") or 0),
                 latency_ms=int(usage.get("latency_ms") or 0),
                 tool_calls_count=int(usage.get("tool_calls_count") or 0),
-                status="error" if error_msg else ("interrupted" if summary.get("interrupted") else "ok"),
+                status="error" if error_msg else ("interrupted" if is_interrupted else "ok"),
                 error_message=error_msg,
                 query_preview=effective_message[:280],
                 response_preview=(summary.get("answer") or "")[:600],
                 trace_detail={
-                    "agent_id": agent_meta.get("agent_id"),
-                    "agent_name": agent_meta.get("agent_name"),
+                    "agent_id": resolved_agent_id,
+                    "agent_name": resolved_agent_name,
                     "agent_version": agent_meta.get("agent_version"),
                     "spans": summary.get("steps") or [],
                     "sources": [
                         {
                             "source": str(s.get("source") or ""),
+                            "source_type": str(s.get("source_type") or "kb"),
                             "kb_name": str(s.get("kb_name") or ""),
+                            "url": str(s.get("url") or ""),
                             "chunk_index": s.get("chunk_index", 0),
                             "score": s.get("score", 0),
                             "content": str(s.get("content") or "")[:220],
@@ -612,11 +866,70 @@ async def chat_stream(
                 },
             )
 
+            if is_interrupted or msg_content or error_msg:
+                if regen_msg_db_id is not None:
+                    target = (
+                        await save_db.execute(
+                            select(Message).where(
+                                Message.id == regen_msg_db_id, Message.user_id == user_id
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if target:
+                        new_var = chat_service.build_variant_snapshot(
+                            content=msg_content,
+                            model=active_model,
+                            agent_id=resolved_agent_id,
+                            agent_name=resolved_agent_name,
+                            reasoning=summary.get("reasoning") or "",
+                            sources=summary.get("sources") or [],
+                            steps=summary.get("steps") or [],
+                            usage=usage,
+                            trace_id=trace_id,
+                            status=msg_status,
+                        )
+                        all_vars = chat_service.append_message_variant(target, new_var)
+                        target.pending_approval = pending_approval
+                        target.followups = followups
+                        await save_db.commit()
+                        await save_db.refresh(target)
+                        assistant_msg_id = target.id
+                        variants_count = len(all_vars)
+                        active_variant_index = target.active_variant_index
+                else:
+                    amsg = Message(
+                        conversation_id=conv.id,
+                        user_id=user_id,
+                        role="assistant",
+                        agent_id=resolved_agent_id,
+                        agent_name=resolved_agent_name,
+                        model=active_model,
+                        trace_id=trace_id,
+                        status=msg_status,
+                        content=msg_content,
+                        reasoning=summary.get("reasoning") or "",
+                        sources=summary.get("sources") or [],
+                        steps=summary.get("steps") or [],
+                        pending_approval=pending_approval,
+                        followups=followups,
+                        usage=usage,
+                    )
+                    save_db.add(amsg)
+                    await save_db.commit()
+                    await save_db.refresh(amsg)
+                    assistant_msg_id = amsg.id
+
         yield _sse(
             "saved_msg_ids",
-            {"user_msg_id": user_msg_id, "assistant_msg_id": assistant_msg_id},
+            {
+                "user_msg_id": user_msg_id,
+                "assistant_msg_id": assistant_msg_id,
+                "trace_id": trace_id,
+                "variants_count": variants_count,
+                "active_variant_index": active_variant_index,
+            },
         )
-        if not summary.get("interrupted") and summary.get("answer"):
+        if enable_memory and not is_interrupted and summary.get("answer"):
             await _enqueue_memory_task(user_id, conv.id, effective_message, summary["answer"])
         yield _sse("done", conv.id)
 
@@ -644,6 +957,41 @@ async def resume_chat_stream(
     if not conv:
         raise NotFoundError("对话不存在")
 
+    target_msg: Message | None = None
+    if body.message_id:
+        target_msg = (
+            await db.execute(
+                select(Message).where(
+                    Message.id == body.message_id,
+                    Message.conversation_id == conv_id,
+                    Message.user_id == user_id,
+                )
+            )
+        ).scalar_one_or_none()
+    if target_msg is None:
+        target_msg = (
+            await db.execute(
+                select(Message)
+                .where(
+                    Message.conversation_id == conv_id,
+                    Message.user_id == user_id,
+                    Message.status == "waiting_approval",
+                )
+                .order_by(desc(Message.id))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+    pending_info = (
+        target_msg.pending_approval
+        if target_msg and isinstance(target_msg.pending_approval, dict)
+        else {}
+    )
+    resume_thread_id = str(pending_info.get("thread_id") or "") or make_thread_id(
+        conv.id, int(getattr(conv, "checkpoint_epoch", 0) or 0)
+    )
+    target_msg_id = target_msg.id if target_msg else None
+
     base_cfg = await config_service.get_effective_config(db)
     active_agent = await agent_service.resolve_agent_for_user(
         db, current_user, getattr(conv, "agent_id", None), fallback_to_default=True
@@ -655,6 +1003,8 @@ async def resume_chat_stream(
         current_user,
         requested_kb_ids=conv.kb_ids or None,
     )
+    conv_rc = conv.runtime_config if isinstance(getattr(conv, "runtime_config", None), dict) else {}
+    cfg, _ = chat_service.apply_runtime_overrides(cfg, conv_rc, None)
     cfg = await _apply_folder_context(db, user_id, conv, cfg)
     cfg = await _apply_workspace_policies(db, user_id, cfg)
 
@@ -665,6 +1015,7 @@ async def resume_chat_stream(
             "sources": [],
             "steps": [],
             "interrupted": False,
+            "pending_approval": None,
             "usage": {},
         }
         error_msg = ""
@@ -677,6 +1028,7 @@ async def resume_chat_stream(
                     reason=body.reason,
                     cfg=cfg,
                     allowed_kb_ids=allowed_kb_ids,
+                    thread_id=resume_thread_id,
                 ):
                     if ev == "_summary":
                         summary = data
@@ -691,24 +1043,10 @@ async def resume_chat_stream(
             yield _sse("usage", usage)
 
         assistant_msg_id: int | None = None
+        trace_id: str | None = None
+        is_interrupted = bool(summary.get("interrupted"))
         async with AsyncSessionLocal() as save_db:
-            if not summary.get("interrupted") and (summary.get("answer") or error_msg):
-                amsg = Message(
-                    conversation_id=conv_id,
-                    user_id=user_id,
-                    role="assistant",
-                    model=str(cfg.get("llm_model") or ""),
-                    content=summary.get("answer") or f"[恢复执行出错] {error_msg}",
-                    reasoning=summary.get("reasoning") or "",
-                    sources=summary.get("sources") or [],
-                    steps=summary.get("steps") or [],
-                    usage=usage,
-                )
-                save_db.add(amsg)
-                await save_db.commit()
-                await save_db.refresh(amsg)
-                assistant_msg_id = amsg.id
-            await audit_service.record_llm_usage(
+            trace_id = await audit_service.record_llm_usage(
                 save_db,
                 user_id=user_id,
                 username=username,
@@ -723,7 +1061,7 @@ async def resume_chat_stream(
                 ttft_ms=int(usage.get("ttft_ms") or 0),
                 latency_ms=int(usage.get("latency_ms") or 0),
                 tool_calls_count=int(usage.get("tool_calls_count") or 0),
-                status="error" if error_msg else "ok",
+                status="error" if error_msg else ("interrupted" if is_interrupted else "ok"),
                 error_message=error_msg,
                 response_preview=(summary.get("answer") or "")[:600],
                 trace_detail={
@@ -732,7 +1070,75 @@ async def resume_chat_stream(
                     "spans": summary.get("steps") or [],
                 },
             )
-        yield _sse("saved_msg_ids", {"user_msg_id": None, "assistant_msg_id": assistant_msg_id})
+            tools_list = pending_info.get("tools") if isinstance(pending_info.get("tools"), list) else []
+            tool_names = ", ".join(str(t.get("name") or "") for t in tools_list if isinstance(t, dict)) or "敏感工具调用"
+            resolved_hitl = {
+                "tool": tool_names,
+                "title": "人工审批决议",
+                "summary": f"工具调用：{tool_names}" + (f"（理由：{body.reason.strip()}）" if body.reason.strip() else ""),
+                "payload": {
+                    str(t.get("name") or f"tool_{i}"): json.dumps(t.get("args") or {}, ensure_ascii=False)[:180]
+                    for i, t in enumerate(tools_list)
+                    if isinstance(t, dict)
+                },
+                "status": "approved" if body.approved else "rejected",
+                "reason": body.reason.strip(),
+            }
+            if target_msg_id is not None:
+                db_msg = (
+                    await save_db.execute(
+                        select(Message).where(Message.id == target_msg_id, Message.user_id == user_id)
+                    )
+                ).scalar_one_or_none()
+                if db_msg:
+                    combined = (db_msg.content or "") + (summary.get("answer") or "")
+                    if error_msg and not summary.get("answer"):
+                        combined = f"{db_msg.content or ''}\n\n[恢复执行出错] {error_msg}".strip()
+                    db_msg.content = combined
+                    if summary.get("reasoning"):
+                        db_msg.reasoning = (db_msg.reasoning or "") + str(summary.get("reasoning"))
+                    if summary.get("sources"):
+                        db_msg.sources = [*(db_msg.sources or []), *(summary.get("sources") or [])]
+                    if summary.get("steps"):
+                        db_msg.steps = [*(db_msg.steps or []), *(summary.get("steps") or [])]
+                    db_msg.usage = usage or db_msg.usage
+                    db_msg.trace_id = trace_id
+                    db_msg.hitl = resolved_hitl
+                    if is_interrupted:
+                        db_msg.pending_approval = summary.get("pending_approval")
+                        db_msg.status = "waiting_approval"
+                    else:
+                        db_msg.pending_approval = None
+                        db_msg.status = "error" if error_msg else "done"
+                    await save_db.commit()
+                    await save_db.refresh(db_msg)
+                    assistant_msg_id = db_msg.id
+            elif summary.get("answer") or error_msg:
+                amsg = Message(
+                    conversation_id=conv_id,
+                    user_id=user_id,
+                    role="assistant",
+                    agent_id=agent_meta.get("agent_id"),
+                    agent_name=str(agent_meta.get("agent_name") or ""),
+                    model=str(cfg.get("llm_model") or ""),
+                    trace_id=trace_id,
+                    status="error" if error_msg else ("waiting_approval" if is_interrupted else "done"),
+                    content=summary.get("answer") or f"[恢复执行出错] {error_msg}",
+                    reasoning=summary.get("reasoning") or "",
+                    sources=summary.get("sources") or [],
+                    steps=summary.get("steps") or [],
+                    hitl=resolved_hitl,
+                    pending_approval=summary.get("pending_approval") if is_interrupted else None,
+                    usage=usage,
+                )
+                save_db.add(amsg)
+                await save_db.commit()
+                await save_db.refresh(amsg)
+                assistant_msg_id = amsg.id
+        yield _sse(
+            "saved_msg_ids",
+            {"user_msg_id": None, "assistant_msg_id": assistant_msg_id, "trace_id": trace_id},
+        )
         yield _sse("done", conv_id)
 
     return StreamingResponse(
@@ -787,6 +1193,12 @@ async def chat_simple(
         current_user,
         requested_kb_ids=body.kb_ids or None,
     )
+    conv_rc = (
+        existing_conv.runtime_config
+        if existing_conv and isinstance(getattr(existing_conv, "runtime_config", None), dict)
+        else {}
+    )
+    cfg, _ = chat_service.apply_runtime_overrides(cfg, conv_rc, body.runtime_overrides)
     api_key_service.ensure_api_key_model_allowed(current_user, str(cfg.get("llm_model") or ""))
     conv = await _ensure_conversation(
         db,
@@ -800,8 +1212,14 @@ async def chat_simple(
     )
     cfg = await _apply_folder_context(db, user_id, conv, cfg)
     cfg, applied_prompt_id, applied_prompt_name = await _apply_prompt_context(
-        db, current_user, conv, cfg, explicit_prompt_id=body.prompt_id
+        db,
+        current_user,
+        conv,
+        cfg,
+        explicit_prompt_id=body.prompt_id,
+        variable_values=body.prompt_variables,
     )
+    cfg = await _apply_canvas_context(db, user_id, conv.id, cfg, body.canvas_artifact_id)
     cfg = await _apply_workspace_policies(db, user_id, cfg)
     current_attachments = (
         await attachment_service.load_attachments(user_id, body.attachment_ids)
@@ -820,7 +1238,10 @@ async def chat_simple(
     att_context, att_images, att_sources = attachment_service.build_attachment_prompt_payload(
         current_attachments
     )
-    memory_context = await memory_service.build_memory_context(db, user_id, conv.id)
+    enable_memory = bool(cfg.get("enable_memory", True))
+    memory_context = (
+        await memory_service.build_memory_context(db, user_id, conv.id) if enable_memory else ""
+    )
     recent_history = await memory_service.get_recent_history(db, conv.id, user_id, limit=8)
 
     db.add(
@@ -854,7 +1275,7 @@ async def chat_simple(
                 use_rerank=False,
                 cfg=cfg,
             )
-            sources_out = hits
+            sources_out = [{**h, "source_type": h.get("source_type") or "kb"} for h in hits]
             prompt_note = (
                 f"（已应用提示词模板「{applied_prompt_name}」）" if applied_prompt_name else ""
             )
@@ -898,20 +1319,7 @@ async def chat_simple(
         res["prompt_id"] = applied_prompt_id
         res["prompt_name"] = applied_prompt_name or None
     usage = res.get("usage") or {}
-    db.add(
-        Message(
-            conversation_id=conv.id,
-            user_id=user_id,
-            role="assistant",
-            model=active_model,
-            content=res["answer"],
-            sources=res["sources"],
-            steps=res["steps"],
-            usage=usage,
-        )
-    )
-    await db.commit()
-    await audit_service.record_llm_usage(
+    trace_id = await audit_service.record_llm_usage(
         db,
         user_id=user_id,
         username=current_user.get("username", ""),
@@ -939,6 +1347,23 @@ async def chat_simple(
             "spans": res.get("steps") or [],
         },
     )
+    amsg = Message(
+        conversation_id=conv.id,
+        user_id=user_id,
+        role="assistant",
+        agent_id=agent_meta.get("agent_id"),
+        agent_name=str(agent_meta.get("agent_name") or ""),
+        model=active_model,
+        trace_id=trace_id,
+        status="done",
+        content=res["answer"],
+        sources=res["sources"],
+        steps=res["steps"],
+        usage=usage,
+    )
+    db.add(amsg)
+    await db.commit()
+    res["trace_id"] = trace_id
     return res
 
 
@@ -968,10 +1393,14 @@ async def generate_title(
 
 @router.get("/suggestions")
 async def get_suggestions(
+    kb_ids: str | None = Query(None),
     current_user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    allowed = await retrieval_service.get_allowed_kb_ids(db, current_user, admin_bypass=False)
+    requested = [k.strip() for k in (kb_ids or "").split(",") if k.strip()] or None
+    allowed = await retrieval_service.get_allowed_kb_ids(
+        db, current_user, requested, admin_bypass=False
+    )
     if not allowed:
         return {"suggestions": []}
     rows = (
@@ -1248,6 +1677,7 @@ async def create_conversation(
         ],
         mode=resolved_mode,
         kb_ids=resolved_kb_ids,
+        runtime_config=chat_service.normalize_runtime_config(body.runtime_config),
     )
     db.add(conv)
     await db.flush()
@@ -1483,6 +1913,15 @@ async def patch_conversation(
         conv.mode = mode_val
     if "kb_ids" in updates and updates["kb_ids"] is not None:
         conv.kb_ids = [str(k).strip() for k in updates["kb_ids"] if str(k).strip()]
+    if "runtime_config" in updates:
+        raw_rc = updates["runtime_config"]
+        if raw_rc is None:
+            conv.runtime_config = {}
+        elif isinstance(raw_rc, dict):
+            existing_rc = (
+                conv.runtime_config if isinstance(getattr(conv, "runtime_config", None), dict) else {}
+            )
+            conv.runtime_config = chat_service.merge_runtime_config_patch(existing_rc, raw_rc)
 
     conv.updated_at = datetime.now(UTC)
     await db.commit()
@@ -1546,26 +1985,11 @@ async def get_conversation_messages(
         "is_pinned": bool(conv.is_pinned),
         "is_archived": bool(conv.is_archived),
         "archived_at": conv.archived_at.isoformat() if conv.archived_at else None,
-        "messages": [
-            {
-                "id": m.id,
-                "role": m.role,
-                "model": m.model or "",
-                "content": m.content,
-                "reasoning": m.reasoning,
-                "sources": []
-                if m.role == "user"
-                else (m.sources if isinstance(m.sources, list) else []),
-                "attachments": (m.sources if isinstance(m.sources, list) else [])
-                if m.role == "user"
-                else [],
-                "steps": m.steps if isinstance(m.steps, list) else [],
-                "hitl": m.hitl if isinstance(m.hitl, dict) else None,
-                "usage": m.usage if isinstance(m.usage, dict) else {},
-                "timestamp": m.created_at.isoformat() if m.created_at else "",
-            }
-            for m in rows
-        ],
+        "runtime_config": conv.runtime_config if isinstance(getattr(conv, "runtime_config", None), dict) else {},
+        "forked_from_conversation_id": getattr(conv, "forked_from_conversation_id", None),
+        "forked_from_message_id": getattr(conv, "forked_from_message_id", None),
+        "checkpoint_epoch": int(getattr(conv, "checkpoint_epoch", 0) or 0),
+        "messages": [chat_service.serialize_message(m) for m in rows],
     }
 
 
@@ -1699,6 +2123,7 @@ async def clear_messages(
         )
     )
     await db.commit()
+    await _bump_conversation_epoch(db, conv_id, current_user["user_id"])
     return {"status": "cleared"}
 
 
@@ -1717,6 +2142,7 @@ async def delete_message(
         )
     )
     await db.commit()
+    await _bump_conversation_epoch(db, conv_id, current_user["user_id"])
     return {"status": "deleted"}
 
 
@@ -1735,6 +2161,7 @@ async def delete_messages_from(
         )
     )
     await db.commit()
+    await _bump_conversation_epoch(db, conv_id, current_user["user_id"])
     return {"status": "deleted"}
 
 
@@ -1754,4 +2181,179 @@ async def bulk_delete_messages(
             )
         )
         await db.commit()
+        await _bump_conversation_epoch(db, conv_id, current_user["user_id"])
     return {"status": "deleted"}
+
+
+# ── QA Enhancement Routes (0015) ─────────────────────────────────────────
+
+
+@router.get("/meta")
+async def get_chat_meta(
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await chat_service.get_chat_meta(db, current_user)
+
+
+@router.post("/conversations/{conv_id}/fork", status_code=201)
+async def fork_conversation(
+    conv_id: str,
+    body: ForkConversationRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await chat_service.fork_conversation(
+        db,
+        user=current_user,
+        conversation_id=conv_id,
+        up_to_message_id=body.up_to_message_id,
+        title=body.title,
+        copy_artifact=body.copy_artifact,
+    )
+
+
+@router.get("/conversations/{conv_id}/context")
+async def get_conversation_context(
+    conv_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await chat_service.get_conversation_context(db, current_user, conv_id)
+
+
+@router.post("/conversations/{conv_id}/summary/refresh")
+async def refresh_conversation_summary(
+    conv_id: str,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    user_id = current_user["user_id"]
+    conv = (
+        await db.execute(
+            select(Conversation).where(Conversation.id == conv_id, Conversation.user_id == user_id)
+        )
+    ).scalar_one_or_none()
+    if not conv:
+        raise NotFoundError("对话不存在")
+    cfg = await config_service.get_effective_config(db)
+    return await memory_service.generate_conversation_summary_now(
+        db, user_id=user_id, conversation_id=conv_id, cfg=cfg
+    )
+
+
+@router.get("/conversations/{conv_id}/export")
+async def export_conversation(
+    conv_id: str,
+    fmt: str = Query("md"),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    raw, media_type, filename = await chat_service.export_conversation_bytes(
+        db, user_id=current_user["user_id"], conv_id=conv_id, fmt=fmt
+    )
+    encoded_name = quote(filename)
+    return Response(
+        content=raw,
+        media_type=media_type,
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{encoded_name}"},
+    )
+
+
+@router.post("/conversations/{conv_id}/messages/{msg_id}/switch-variant")
+async def switch_message_variant(
+    conv_id: str,
+    msg_id: int,
+    body: SwitchVariantRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await chat_service.switch_message_variant(
+        db,
+        user_id=current_user["user_id"],
+        conversation_id=conv_id,
+        message_id=msg_id,
+        variant_index=body.variant_index,
+    )
+
+
+@router.put("/messages/{msg_id}/feedback")
+async def update_message_feedback(
+    msg_id: int,
+    body: MessageFeedbackRequest,
+    request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await chat_service.update_message_feedback(
+        db,
+        user=current_user,
+        msg_id=msg_id,
+        rating=body.rating,
+        reasons=body.reasons,
+        comment=body.comment,
+        request=request,
+    )
+
+
+@router.post("/messages/{msg_id}/to-eval")
+async def save_message_to_eval(
+    msg_id: int,
+    body: MessageToEvalRequest,
+    request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await chat_service.save_message_to_eval_dataset(
+        db,
+        user=current_user,
+        msg_id=msg_id,
+        payload=body.model_dump(),
+        request=request,
+    )
+
+
+@router.get("/memories")
+async def list_my_memories(
+    q: str = Query(""),
+    limit: int = Query(100, ge=1, le=200),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await chat_service.list_user_memories(
+        db, user_id=current_user["user_id"], q=q, limit=limit
+    )
+
+
+@router.post("/memories", status_code=201)
+async def create_my_memory(
+    body: UserMemoryCreateRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await chat_service.create_user_memory(
+        db, user_id=current_user["user_id"], content=body.content
+    )
+
+
+@router.put("/memories/{fact_id}")
+async def update_my_memory(
+    fact_id: int,
+    body: UserMemoryUpdateRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await chat_service.update_user_memory(
+        db, user_id=current_user["user_id"], fact_id=fact_id, content=body.content
+    )
+
+
+@router.delete("/memories/{fact_id}")
+async def delete_my_memory(
+    fact_id: int,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await chat_service.delete_user_memory(db, user_id=current_user["user_id"], fact_id=fact_id)
+    return {"status": "deleted"}
+

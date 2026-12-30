@@ -218,3 +218,82 @@ async def process_post_turn_memory(
                 await db.commit()
     except Exception:
         pass
+
+
+async def generate_conversation_summary_now(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    conversation_id: str,
+    cfg: dict[str, Any],
+) -> dict[str, Any]:
+    """Generate or refresh a conversation summary immediately (LLM or rule-based fallback)."""
+    recent = await get_recent_history(db, conversation_id, user_id, limit=20)
+    if not recent:
+        return {"conversation_id": conversation_id, "summary": "", "updated_at": ""}
+
+    summary_text = ""
+    has_live_llm = bool(str(cfg.get("llm_api_key") or "").strip()) or (
+        str(cfg.get("llm_provider") or "").lower() == "ollama"
+    )
+    if has_live_llm:
+        try:
+            transcript = "\n".join(f"{r['role']}: {r['content'][:350]}" for r in recent)
+            llm = build_chat_model(cfg, streaming=False)
+            resp = await llm.ainvoke(
+                [
+                    SystemMessage(content="请用 2-4 句话简洁总结以下对话的核心议题、关键结论与待办事项。"),
+                    HumanMessage(content=transcript),
+                ]
+            )
+            summary_text = _content_to_text(resp.content).strip()
+        except Exception:
+            summary_text = ""
+
+    if not summary_text:
+        user_turns = [r["content"].strip().replace("\n", " ") for r in recent if r["role"] == "user"]
+        assistant_turns = [
+            r["content"].strip().replace("\n", " ") for r in recent if r["role"] == "assistant"
+        ]
+        head_topic = user_turns[0][:80] if user_turns else ""
+        tail_topic = user_turns[-1][:80] if len(user_turns) > 1 else ""
+        last_reply = assistant_turns[-1][:140] if assistant_turns else ""
+        parts = [f"本对话共包含 {len(recent)} 条近期消息。"]
+        if head_topic:
+            parts.append(f"起始议题：「{head_topic}」。")
+        if tail_topic and tail_topic != head_topic:
+            parts.append(f"最新提问：「{tail_topic}」。")
+        if last_reply:
+            parts.append(f"最新结论摘要：{last_reply}...")
+        summary_text = "".join(parts)
+
+    now = datetime.now(UTC)
+    existing = (
+        await db.execute(
+            select(ConversationSummary).where(
+                ConversationSummary.conversation_id == conversation_id,
+                ConversationSummary.user_id == user_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing:
+        existing.summary = summary_text
+        existing.updated_at = now
+        row = existing
+    else:
+        row = ConversationSummary(
+            user_id=user_id,
+            conversation_id=conversation_id,
+            summary=summary_text,
+            updated_at=now,
+        )
+        db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return {
+        "id": row.id,
+        "conversation_id": conversation_id,
+        "summary": row.summary,
+        "updated_at": row.updated_at.isoformat() if row.updated_at else now.isoformat(),
+    }
+

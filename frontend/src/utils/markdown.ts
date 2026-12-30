@@ -111,7 +111,14 @@ const markedInstance = new Marked({
 })
 
 const PURIFY_CONFIG = {
-  ADD_ATTR: ['data-copy-code', 'data-copy-table', 'data-search-hit', 'target', 'rel'],
+  ADD_ATTR: [
+    'data-copy-code',
+    'data-copy-table',
+    'data-search-hit',
+    'data-citation-index',
+    'target',
+    'rel',
+  ],
 }
 
 export function sanitizeHtml(rawHtml: string): string {
@@ -167,11 +174,92 @@ function applySearchHighlight(html: string, query: string): string {
   return root.innerHTML
 }
 
-export function renderMarkdown(content: string, highlightQuery = ''): string {
+function applyInlineCitations(html: string, citationCount: number): string {
+  if (!citationCount || citationCount <= 0 || typeof DOMParser === 'undefined') return html
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, 'text/html')
+  const root = doc.body.firstElementChild
+  if (!root) return html
+
+  const regex = /\[(\d+)\]/g
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const targets: Text[] = []
+  let current = walker.nextNode()
+  while (current) {
+    const parent = current.parentElement
+    if (
+      parent &&
+      !parent.closest('pre, code, a, button, script, style') &&
+      current.textContent &&
+      regex.test(current.textContent)
+    ) {
+      targets.push(current as Text)
+    }
+    regex.lastIndex = 0
+    current = walker.nextNode()
+  }
+
+  for (const node of targets) {
+    const text = node.textContent || ''
+    let lastIdx = 0
+    let matched = false
+    const frag = doc.createDocumentFragment()
+    regex.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = regex.exec(text)) !== null) {
+      const idxNum = Number(m[1])
+      if (idxNum >= 1 && idxNum <= citationCount) {
+        matched = true
+        if (m.index > lastIdx) {
+          frag.appendChild(doc.createTextNode(text.slice(lastIdx, m.index)))
+        }
+        const btn = doc.createElement('button')
+        btn.setAttribute('type', 'button')
+        btn.setAttribute('data-citation-index', String(idxNum))
+        btn.setAttribute('class', 'inline-citation-badge')
+        btn.setAttribute('aria-label', `查看引用 ${idxNum}`)
+        btn.textContent = String(idxNum)
+        frag.appendChild(btn)
+        lastIdx = m.index + m[0].length
+      }
+    }
+    if (matched) {
+      if (lastIdx < text.length) {
+        frag.appendChild(doc.createTextNode(text.slice(lastIdx)))
+      }
+      node.replaceWith(frag)
+    }
+  }
+
+  return root.innerHTML
+}
+
+export function extractCitationIndexFromClick(event: MouseEvent): number | null {
+  const target = event.target as HTMLElement | null
+  const btn = target?.closest<HTMLButtonElement>('button[data-citation-index]')
+  if (!btn) return null
+  const val = Number(btn.dataset.citationIndex)
+  return Number.isInteger(val) && val >= 1 ? val : null
+}
+
+export interface RenderMarkdownOptions {
+  citationCount?: number
+}
+
+export function renderMarkdown(
+  content: string,
+  highlightQuery = '',
+  options?: RenderMarkdownOptions,
+): string {
   if (!content) return ''
   const rawHtml = markedInstance.parse(content, { async: false }) as string
-  const safeHtml = sanitizeHtml(rawHtml)
-  return highlightQuery.trim() ? applySearchHighlight(safeHtml, highlightQuery) : safeHtml
+  let safeHtml = sanitizeHtml(rawHtml)
+  if (highlightQuery.trim()) {
+    safeHtml = applySearchHighlight(safeHtml, highlightQuery)
+  }
+  if (options?.citationCount && options.citationCount > 0) {
+    safeHtml = applyInlineCitations(safeHtml, options.citationCount)
+  }
+  return safeHtml
 }
 
 export function splitHighlightParts(

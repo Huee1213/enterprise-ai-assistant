@@ -403,6 +403,9 @@ html.theme-transitioning *::after {
 .markdown-content mark[data-search-hit] {
   @apply bg-primary/25 text-foreground rounded-xs px-0.5;
 }
+.markdown-content .inline-citation-badge {
+  @apply mx-0.5 inline-flex h-[17px] min-w-[17px] cursor-pointer items-center justify-center rounded-full border border-border bg-surface-pill px-1 align-super font-mono text-[10px] font-semibold leading-none text-foreground/85 transition-colors hover:border-foreground hover:bg-foreground hover:text-background;
+}
 
 /* highlight.js theme tokens (light & dark) */
 .hljs {

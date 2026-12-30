@@ -117,6 +117,9 @@ def _build_system_prompt(
             "【严格引用约束】你必须严格依据检索到的企业知识库片段作答并标注引用编号；"
             "若知识库中未检索到足够依据，请如实说明「当前知识库中暂未找到相关依据」，切勿自行编造。"
         )
+    canvas_ctx = str(cfg.get("canvas_context") or "").strip()
+    if canvas_ctx:
+        parts.append(f"【当前协作文档画布内容（仅供参考）】\n{canvas_ctx[:12000]}")
     if memory_context:
         parts.append(memory_context)
     if history_hint:
@@ -353,12 +356,15 @@ async def _consume_graph_stream(
     captured_sources: list[dict[str, Any]],
     step_sink: list[dict[str, Any]],
     run_start: float,
+    partial_sink: dict[str, Any] | None = None,
+    thread_id: str = "",
 ) -> AsyncGenerator[tuple[str, Any], None]:
     """Yield (event_name, event_data) from LangGraph stream_mode=['messages', 'updates']."""
     step_num = 0
     seen_tc_ids: set[str] = set()
     tool_args_by_id: dict[str, Any] = {}
     first_token_seen = False
+    thinking_status_sent = False
     ttft_ms = 0
     stream_prompt_tokens = 0
     stream_completion_tokens = 0
@@ -371,6 +377,32 @@ async def _consume_graph_stream(
     full_reasoning = ""
     steps_out: list[dict[str, Any]] = []
     interrupted = False
+    pending_approval: dict[str, Any] | None = None
+
+    def _sync_partial() -> None:
+        if partial_sink is None:
+            return
+        pt = update_prompt_tokens or stream_prompt_tokens
+        ct = update_completion_tokens or stream_completion_tokens
+        tt = (update_total_tokens if update_prompt_tokens + update_completion_tokens > 0 else stream_total_tokens) or (pt + ct)
+        partial_sink.update(
+            {
+                "answer": full_answer,
+                "reasoning": full_reasoning,
+                "sources": list(captured_sources),
+                "steps": list(steps_out),
+                "interrupted": interrupted,
+                "pending_approval": pending_approval,
+                "usage": {
+                    "prompt_tokens": pt,
+                    "completion_tokens": ct,
+                    "total_tokens": tt,
+                    "ttft_ms": ttft_ms,
+                    "latency_ms": max(0, int((time.perf_counter() - run_start) * 1000)),
+                    "tool_calls_count": tool_calls_count,
+                },
+            }
+        )
 
     async for mode, chunk in graph.astream(
         graph_input, config=config, stream_mode=["messages", "updates"]
@@ -380,14 +412,20 @@ async def _consume_graph_stream(
             if isinstance(msg, AIMessage):
                 reasoning = _extract_reasoning(msg)
                 if reasoning:
+                    if not thinking_status_sent:
+                        thinking_status_sent = True
+                        yield ("status", {"phase": "thinking", "label": "正在深度思考..."})
                     full_reasoning += reasoning
+                    _sync_partial()
                     yield ("reasoning", reasoning)
                 txt = _extract_text(msg)
                 if txt:
                     if not first_token_seen:
                         first_token_seen = True
                         ttft_ms = max(0, int((time.perf_counter() - run_start) * 1000))
+                        yield ("status", {"phase": "generating", "label": "正在生成回复..."})
                     full_answer += txt
+                    _sync_partial()
                     yield ("token", txt)
                 usage_meta = getattr(msg, "usage_metadata", None) or {}
                 if isinstance(usage_meta, dict) and usage_meta:
@@ -400,6 +438,7 @@ async def _consume_graph_stream(
                     stream_total_tokens = max(
                         stream_total_tokens, int(usage_meta.get("total_tokens") or 0)
                     )
+                    _sync_partial()
         elif mode == "updates" and isinstance(chunk, dict):
             if "__interrupt__" in chunk:
                 intr_tuple = chunk["__interrupt__"]
@@ -408,10 +447,13 @@ async def _consume_graph_stream(
                     val = getattr(intr_obj, "value", intr_obj)
                     intr_id = getattr(intr_obj, "id", "") or str(uuid.uuid4())
                     interrupted = True
-                    yield (
-                        "approval_required",
-                        {"interrupt_id": intr_id, **(val if isinstance(val, dict) else {"value": val})},
-                    )
+                    pending_approval = {
+                        "interrupt_id": intr_id,
+                        "thread_id": thread_id,
+                        **(val if isinstance(val, dict) else {"value": val}),
+                    }
+                    _sync_partial()
+                    yield ("approval_required", pending_approval)
                 continue
 
             for node_name, update in chunk.items():
@@ -457,6 +499,8 @@ async def _consume_graph_stream(
                                 "ts": time.time(),
                             }
                             steps_out.append(step_data)
+                            _sync_partial()
+                            yield ("status", {"phase": "tool", "label": f"正在调用 {tc_name}..."})
                             yield ("step", step_data)
                         # Non-streaming fake/sync models may return full content in update without message stream
                         if not full_answer:
@@ -465,7 +509,9 @@ async def _consume_graph_stream(
                                 if not first_token_seen:
                                     first_token_seen = True
                                     ttft_ms = max(0, int((time.perf_counter() - run_start) * 1000))
+                                    yield ("status", {"phase": "generating", "label": "正在生成回复..."})
                                 full_answer += txt
+                                _sync_partial()
                                 yield ("token", txt)
                 elif node_name == "tool_executor":
                     for tm in update.get("messages", []):
@@ -500,8 +546,10 @@ async def _consume_graph_stream(
                             "ts": time.time(),
                         }
                         steps_out.append(step_data)
+                        _sync_partial()
                         yield ("step", step_data)
                     if captured_sources:
+                        _sync_partial()
                         yield ("sources", list(captured_sources))
 
     latency_ms = max(0, int((time.perf_counter() - run_start) * 1000))
@@ -531,24 +579,25 @@ async def _consume_graph_stream(
                 "ts": time.time(),
             }
         )
-    yield (
-        "_summary",
-        {
-            "answer": full_answer,
-            "reasoning": full_reasoning,
-            "sources": captured_sources,
-            "steps": steps_out,
-            "interrupted": interrupted,
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": total,
-                "ttft_ms": ttft_ms,
-                "latency_ms": latency_ms,
-                "tool_calls_count": tool_calls_count,
-            },
+    summary_payload = {
+        "answer": full_answer,
+        "reasoning": full_reasoning,
+        "sources": captured_sources,
+        "steps": steps_out,
+        "interrupted": interrupted,
+        "pending_approval": pending_approval,
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total,
+            "ttft_ms": ttft_ms,
+            "latency_ms": latency_ms,
+            "tool_calls_count": tool_calls_count,
         },
-    )
+    }
+    if partial_sink is not None:
+        partial_sink.update(summary_payload)
+    yield ("_summary", summary_payload)
 
 
 async def stream_rag_turn(
@@ -562,10 +611,12 @@ async def stream_rag_turn(
     attachment_context: str = "",
     attachment_images: list[dict[str, str]] | None = None,
     attachment_sources: list[dict[str, Any]] | None = None,
+    partial_sink: dict[str, Any] | None = None,
 ) -> AsyncGenerator[tuple[str, Any], None]:
     run_start = time.perf_counter()
+    yield ("status", {"phase": "retrieving", "label": "正在检索企业知识库..."})
     ret_start = time.perf_counter()
-    kb_sources = await retrieval_service.retrieve(
+    raw_kb_sources = await retrieval_service.retrieve(
         db,
         query=query,
         allowed_kb_ids=allowed_kb_ids,
@@ -573,8 +624,11 @@ async def stream_rag_turn(
         rrf_k=int(cfg.get("rrf_k") or 60) if cfg.get("rrf_k") else None,
         cfg=cfg,
     )
+    kb_sources = [{**s, "source_type": s.get("source_type") or "kb"} for s in raw_kb_sources]
     ret_ms = max(0, int((time.perf_counter() - ret_start) * 1000))
     sources = [*(attachment_sources or []), *kb_sources]
+    if partial_sink is not None:
+        partial_sink["sources"] = list(sources)
     yield ("sources", sources)
 
     context = (
@@ -608,26 +662,70 @@ async def stream_rag_turn(
     full_answer = ""
     full_reasoning = ""
     first_token_seen = False
+    thinking_status_sent = False
     ttft_ms = 0
     prompt_tokens = completion_tokens = total_tokens = 0
+
+    def _sync_rag_partial() -> None:
+        if partial_sink is None:
+            return
+        total_t = total_tokens or (prompt_tokens + completion_tokens)
+        partial_sink.update(
+            {
+                "answer": full_answer,
+                "reasoning": full_reasoning,
+                "sources": list(sources),
+                "steps": [
+                    {
+                        "step": 1,
+                        "action": "retrieval",
+                        "name": "pgvector 混合检索",
+                        "source": "retrieval",
+                        "server_name": "",
+                        "input": query[:200],
+                        "output": f"命中 {len(kb_sources)} 条切片",
+                        "start_ms": 0,
+                        "duration_ms": ret_ms,
+                        "meta": f"命中 {len(kb_sources)} 条切片",
+                        "ts": time.time(),
+                    }
+                ],
+                "interrupted": False,
+                "usage": {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": total_t,
+                    "ttft_ms": ttft_ms,
+                    "latency_ms": max(0, int((time.perf_counter() - run_start) * 1000)),
+                    "tool_calls_count": 0,
+                },
+            }
+        )
 
     async for chunk in llm.astream(msgs):
         reasoning = _extract_reasoning(chunk)
         if reasoning:
+            if not thinking_status_sent:
+                thinking_status_sent = True
+                yield ("status", {"phase": "thinking", "label": "正在深度思考..."})
             full_reasoning += reasoning
+            _sync_rag_partial()
             yield ("reasoning", reasoning)
         txt = _extract_text(chunk)
         if txt:
             if not first_token_seen:
                 first_token_seen = True
                 ttft_ms = max(0, int((time.perf_counter() - run_start) * 1000))
+                yield ("status", {"phase": "generating", "label": "正在整合引用生成回复..."})
             full_answer += txt
+            _sync_rag_partial()
             yield ("token", txt)
         um = getattr(chunk, "usage_metadata", None) or {}
         if isinstance(um, dict) and um:
             prompt_tokens = max(prompt_tokens, int(um.get("input_tokens") or 0))
             completion_tokens = max(completion_tokens, int(um.get("output_tokens") or 0))
             total_tokens = max(total_tokens, int(um.get("total_tokens") or 0))
+            _sync_rag_partial()
 
     latency_ms = max(0, int((time.perf_counter() - run_start) * 1000))
     total_tok = total_tokens or (prompt_tokens + completion_tokens)
@@ -659,24 +757,24 @@ async def stream_rag_turn(
             "ts": time.time(),
         },
     ]
-    yield (
-        "_summary",
-        {
-            "answer": full_answer,
-            "reasoning": full_reasoning,
-            "sources": sources,
-            "steps": rag_steps,
-            "interrupted": False,
-            "usage": {
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "total_tokens": total_tok,
-                "ttft_ms": ttft_ms,
-                "latency_ms": latency_ms,
-                "tool_calls_count": 0,
-            },
+    summary_payload = {
+        "answer": full_answer,
+        "reasoning": full_reasoning,
+        "sources": sources,
+        "steps": rag_steps,
+        "interrupted": False,
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tok,
+            "ttft_ms": ttft_ms,
+            "latency_ms": latency_ms,
+            "tool_calls_count": 0,
         },
-    )
+    }
+    if partial_sink is not None:
+        partial_sink.update(summary_payload)
+    yield ("_summary", summary_payload)
 
 
 async def stream_agent_turn(
@@ -695,10 +793,13 @@ async def stream_agent_turn(
     mcp_tools_override: list[LoadedMcpTool] | None = None,
     use_checkpointer_override: bool | None = None,
     enable_hitl_override: bool | None = None,
+    thread_id: str | None = None,
+    partial_sink: dict[str, Any] | None = None,
 ) -> AsyncGenerator[tuple[str, Any], None]:
     run_start = time.perf_counter()
     captured_sources: list[dict[str, Any]] = list(attachment_sources or [])
     step_sink: list[dict[str, Any]] = []
+    effective_thread_id = (thread_id or "").strip() or conversation_id
 
     if captured_sources:
         yield ("sources", list(captured_sources))
@@ -747,7 +848,7 @@ async def stream_agent_turn(
     )
 
     run_config = {
-        "configurable": {"thread_id": conversation_id},
+        "configurable": {"thread_id": effective_thread_id},
         "recursion_limit": max(10, max_rounds * 4 + 4),
     }
 
@@ -794,6 +895,8 @@ async def stream_agent_turn(
         captured_sources=captured_sources,
         step_sink=step_sink,
         run_start=run_start,
+        partial_sink=partial_sink,
+        thread_id=effective_thread_id,
     ):
         yield (ev, data)
 
@@ -808,10 +911,13 @@ async def resume_agent_turn(
     allowed_kb_ids: list[str],
     llm_override: Any | None = None,
     mcp_tools_override: list[LoadedMcpTool] | None = None,
+    thread_id: str | None = None,
+    partial_sink: dict[str, Any] | None = None,
 ) -> AsyncGenerator[tuple[str, Any], None]:
     run_start = time.perf_counter()
     captured_sources: list[dict[str, Any]] = []
     step_sink: list[dict[str, Any]] = []
+    effective_thread_id = (thread_id or "").strip() or conversation_id
 
     if mcp_tools_override is not None:
         builtin_tools = build_builtin_tools(
@@ -840,7 +946,7 @@ async def resume_agent_turn(
     )
 
     run_config = {
-        "configurable": {"thread_id": conversation_id},
+        "configurable": {"thread_id": effective_thread_id},
         "recursion_limit": max(10, max_rounds * 4 + 4),
     }
 
@@ -852,6 +958,8 @@ async def resume_agent_turn(
         captured_sources=captured_sources,
         step_sink=step_sink,
         run_start=run_start,
+        partial_sink=partial_sink,
+        thread_id=effective_thread_id,
     ):
         yield (ev, data)
 

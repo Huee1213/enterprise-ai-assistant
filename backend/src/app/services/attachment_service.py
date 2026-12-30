@@ -309,6 +309,7 @@ def build_attachment_prompt_payload(
         attachment_sources.append(
             {
                 "index": idx,
+                "source_type": "attachment",
                 "source": rel,
                 "kb_name": "对话附件",
                 "chunk_index": 0,

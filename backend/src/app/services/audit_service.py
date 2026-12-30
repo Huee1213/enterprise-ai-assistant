@@ -44,6 +44,7 @@ TRACE_MODE_LABELS: dict[str, str] = {
     "openai": "OpenAI 兼容接口",
     "eval": "评测任务执行",
     "eval_gen": "评测集 AI 生成",
+    "artifact_edit": "画布 AI 修订",
 }
 
 _ACTION_LABELS: dict[str, str] = {
@@ -135,6 +136,11 @@ _ACTION_LABELS: dict[str, str] = {
     "job.trigger_reindex": "触发全量重索引",
     "audit.cleanup": "清理历史日志",
     "hitl.resolve": "处理 HITL 人工审批",
+    "chat.hitl_resolve": "处理对话 HITL 审批",
+    "chat.feedback": "提交问答质量反馈",
+    "chat.to_eval": "从问答沉淀评测用例",
+    "chat.fork": "分支新对话",
+    "artifact.ai_edit": "AI 修订画布文档",
 }
 
 _HIGH_RISK_TOKENS = (

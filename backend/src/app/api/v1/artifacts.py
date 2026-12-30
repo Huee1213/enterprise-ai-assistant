@@ -12,12 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user
 from app.core.database import get_db
 from app.schemas import (
+    ArtifactAiEditRequest,
     ArtifactCreate,
     ArtifactSaveToKbRequest,
     ArtifactUpdate,
     ArtifactVersionCreate,
 )
-from app.services import artifact_service
+from app.services import artifact_service, config_service
 
 router = APIRouter(prefix="/artifacts", tags=["Artifacts"])
 
@@ -109,6 +110,40 @@ async def restore_version(
 ):
     return await artifact_service.restore_artifact_version(
         db, artifact_id, version, user_id=user["user_id"]
+    )
+
+
+@router.get("/{artifact_id}/diff")
+async def diff_versions(
+    artifact_id: str,
+    from_version: int = Query(..., ge=1),
+    to_version: str = Query("draft"),
+    user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await artifact_service.diff_artifact_versions(
+        db,
+        artifact_id,
+        user_id=user["user_id"],
+        from_version=from_version,
+        to_version=to_version,
+    )
+
+
+@router.post("/{artifact_id}/ai-edit")
+async def ai_edit(
+    artifact_id: str,
+    body: ArtifactAiEditRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    cfg = await config_service.get_effective_config(db)
+    return await artifact_service.ai_edit_artifact(
+        db,
+        artifact_id,
+        user=user,
+        cfg=cfg,
+        payload=body.model_dump(),
     )
 
 

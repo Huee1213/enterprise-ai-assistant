@@ -365,6 +365,16 @@ class RetrievalHit(BaseModel):
 # ── Chat & Memory ─────────────────────────────────────────────────────────
 
 
+class ChatRuntimeConfig(BaseModel):
+    model: str | None = Field(default=None, max_length=120)
+    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=64, le=128000)
+    enable_web_search: bool | None = None
+    strict_citation: bool | None = None
+    enable_memory: bool | None = None
+    include_canvas_context: bool | None = None
+
+
 class ChatRequest(BaseModel):
     message: str = Field(default="", max_length=16000)
     conversation_id: str | None = None
@@ -374,11 +384,15 @@ class ChatRequest(BaseModel):
     folder_id: str | None = None
     agent_id: str | None = None
     prompt_id: str | None = None
+    prompt_variables: dict[str, str] | None = None
+    runtime_overrides: dict[str, Any] | None = None
+    canvas_artifact_id: str | None = None
+    regenerate_message_id: int | None = None
     create_artifact: bool = False
 
     @model_validator(mode="after")
     def _ensure_message_or_attachments(self) -> ChatRequest:
-        if not self.message.strip() and not self.attachment_ids:
+        if not self.message.strip() and not self.attachment_ids and not self.regenerate_message_id:
             raise ValueError("消息内容和附件不能同时为空")
         return self
 
@@ -390,6 +404,7 @@ class CreateConversationRequest(BaseModel):
     title: str = "新对话"
     mode: str | None = None
     kb_ids: list[str] | None = None
+    runtime_config: dict[str, Any] | None = None
     create_artifact: bool = True
 
 
@@ -402,12 +417,48 @@ class ConversationUpdateRequest(BaseModel):
     is_archived: bool | None = None
     mode: str | None = None
     kb_ids: list[str] | None = None
+    runtime_config: dict[str, Any] | None = None
 
 
 class BulkConversationActionRequest(BaseModel):
     conversation_ids: list[str] = Field(..., min_length=1, max_length=200)
     action: Literal["move", "archive", "unarchive", "pin", "unpin", "delete"]
     folder_id: str | None = None
+
+
+class ForkConversationRequest(BaseModel):
+    up_to_message_id: int | None = None
+    title: str | None = Field(default=None, max_length=200)
+    copy_artifact: bool = False
+
+
+class SwitchVariantRequest(BaseModel):
+    variant_index: int = Field(..., ge=0)
+
+
+class MessageFeedbackRequest(BaseModel):
+    rating: Literal["up", "down"] | None = None
+    reasons: list[str] = Field(default_factory=list)
+    comment: str = Field(default="", max_length=500)
+
+
+class MessageToEvalRequest(BaseModel):
+    dataset_id: str | None = None
+    new_dataset_name: str = ""
+    category: str = ""
+    query: str = ""
+    expected: str = ""
+    context_hint: str = ""
+    kb_ids: list[str] | None = None
+    tags: list[str] = Field(default_factory=list)
+
+
+class UserMemoryCreateRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=200)
+
+
+class UserMemoryUpdateRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=200)
 
 
 class ResolveHitlRequest(BaseModel):
@@ -417,6 +468,7 @@ class ResolveHitlRequest(BaseModel):
 class ResumeChatRequest(BaseModel):
     approved: bool
     reason: str = ""
+    message_id: int | None = None
 
 
 class TitleRequest(BaseModel):
@@ -624,6 +676,16 @@ class ArtifactVersionCreate(BaseModel):
 
 class ArtifactSaveToKbRequest(BaseModel):
     kb_id: str = Field(..., min_length=1)
+
+
+class ArtifactAiEditRequest(BaseModel):
+    action: Literal[
+        "polish", "expand", "shorten", "formal", "fix_grammar", "summarize_table", "custom"
+    ] = "polish"
+    instruction: str = Field(default="", max_length=2000)
+    content_html: str | None = None
+    content_markdown: str | None = None
+    selected_text: str = Field(default="", max_length=20000)
 
 
 # ── Prompts & Studio ──────────────────────────────────────────────────────

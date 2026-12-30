@@ -1,5 +1,5 @@
 """Services layer package."""
 
-from app.services import folder_service
+from app.services import chat_service, folder_service
 
-__all__ = ["folder_service"]
+__all__ = ["chat_service", "folder_service"]

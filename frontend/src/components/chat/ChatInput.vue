@@ -11,10 +11,12 @@ import {
   FileUp,
   FolderOpen,
   FolderUp,
+  Globe,
   Image as ImageIcon,
   Loader2,
   Paperclip,
   Plus,
+  SlidersHorizontal,
   Sparkles,
   Square,
   X,
@@ -48,6 +50,10 @@ interface Props {
   isStreaming?: boolean
   agentMode?: boolean
   canvasOpen?: boolean
+  hasCanvasArtifact?: boolean
+  includeCanvasContext?: boolean
+  webSearchEnabled?: boolean
+  runtimeOverrideCount?: number
   knowledgeBases?: KnowledgeBase[]
   selectedKbIds?: string[]
   agents?: AgentProfile[]
@@ -63,6 +69,10 @@ const props = withDefaults(defineProps<Props>(), {
   isStreaming: false,
   agentMode: true,
   canvasOpen: false,
+  hasCanvasArtifact: false,
+  includeCanvasContext: false,
+  webSearchEnabled: true,
+  runtimeOverrideCount: 0,
   knowledgeBases: () => [],
   selectedKbIds: () => [],
   agents: () => [],
@@ -78,6 +88,10 @@ const emit = defineEmits<{
   stop: []
   toggleAgentMode: []
   toggleCanvas: []
+  toggleWebSearch: []
+  toggleCanvasContext: []
+  openPromptPicker: []
+  openContextDrawer: []
   toggleKb: [kbId: string]
   clearKbs: []
   selectAgent: [agentId: string]
@@ -134,6 +148,14 @@ function focusTextarea() {
   textareaRef.value?.focus()
 }
 
+function insertText(text: string) {
+  input.value = text
+  void nextTick(() => {
+    adjustHeight()
+    textareaRef.value?.focus()
+  })
+}
+
 function openFilePicker() {
   if (props.disabled || props.uploading) return
   fileInputRef.value?.click()
@@ -162,6 +184,24 @@ function handleFolderInputChange(ev: Event) {
   }
 }
 
+function handlePaste(ev: ClipboardEvent) {
+  if (props.disabled || props.uploading || !ev.clipboardData) return
+  const files: File[] = []
+  for (const item of Array.from(ev.clipboardData.items ?? [])) {
+    if (item.kind === 'file') {
+      const file = item.getAsFile()
+      if (file) files.push(file)
+    }
+  }
+  if (!files.length && ev.clipboardData.files?.length) {
+    files.push(...Array.from(ev.clipboardData.files))
+  }
+  if (files.length) {
+    ev.preventDefault()
+    emit('uploadFiles', { files, source: 'drop' })
+  }
+}
+
 function handleDragEnter() {
   dragDepth += 1
   if (!props.disabled && !props.uploading) {
@@ -183,6 +223,15 @@ async function handleDrop(ev: DragEvent) {
   const files = await extractFilesFromDataTransfer(ev.dataTransfer)
   if (files.length) {
     emit('uploadFiles', { files, source: 'drop' })
+  }
+}
+
+function handleInput() {
+  adjustHeight()
+  if (input.value === '/') {
+    input.value = ''
+    adjustHeight()
+    emit('openPromptPicker')
   }
 }
 
@@ -237,6 +286,11 @@ function selectMode(targetAgentMode: boolean) {
     emit('toggleAgentMode')
   }
 }
+
+defineExpose({
+  insertText,
+  focus: focusTextarea,
+})
 </script>
 
 <template>
@@ -376,7 +430,7 @@ function selectMode(targetAgentMode: boolean) {
             <div
               class="mt-1 border-t border-border/60 px-2.5 py-1.5 text-[11px] text-muted-foreground"
             >
-              仅用于当前对话解析解读，不存入知识库
+              支持 Ctrl/⌘+V 直接粘贴截图，仅用于当前对话
             </div>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -386,13 +440,16 @@ function selectMode(targetAgentMode: boolean) {
           v-model="input"
           rows="1"
           :placeholder="
-            isDragging ? '松开鼠标即可解析文件或文件夹...' : '你想了解或起草什么企业内容？'
+            isDragging
+              ? '松开鼠标即可解析文件或文件夹...'
+              : '你想了解或起草什么企业内容？（输入 / 呼出提示词模板）'
           "
           :disabled="props.disabled || props.isStreaming"
           class="max-h-[180px] min-h-9 min-w-0 flex-1 resize-none bg-transparent py-1.5 text-[14.5px] leading-6 text-foreground placeholder:text-muted-foreground focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
           @click.stop
           @keydown="handleKeydown"
-          @input="adjustHeight"
+          @input="handleInput"
+          @paste="handlePaste"
         />
 
         <Transition name="icon-swap" mode="out-in">
@@ -426,8 +483,8 @@ function selectMode(targetAgentMode: boolean) {
       </div>
 
       <!-- Row 2: Detached Minimalist Action Bar -->
-      <div class="mt-2.5 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-2.5">
-        <div class="flex min-w-0 flex-wrap items-center gap-3.5 sm:gap-5">
+      <div class="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 px-2.5">
+        <div class="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
           <button
             type="button"
             class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-foreground transition-all duration-150 hover:bg-accent/70 active:scale-[0.97]"
@@ -499,14 +556,74 @@ function selectMode(targetAgentMode: boolean) {
             <Plus class="size-[15px] shrink-0" :stroke-width="1.9" />
             <span>{{ kbButtonLabel }}</span>
           </span>
+
+          <button
+            type="button"
+            class="inline-flex cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-[12.5px] font-medium text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
+            title="呼出提示词模板（快捷键 /）"
+            aria-label="选择提示词模板"
+            @click="emit('openPromptPicker')"
+          >
+            <FileText class="size-[14px]" />
+            <span class="hidden sm:inline">提示词</span>
+          </button>
+
+          <button
+            v-if="props.agentMode"
+            type="button"
+            class="inline-flex cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-[12.5px] font-medium transition-colors hover:bg-accent/70"
+            :class="
+              props.webSearchEnabled ? 'bg-accent/70 text-foreground' : 'text-muted-foreground'
+            "
+            :aria-pressed="props.webSearchEnabled"
+            title="切换本会话联网搜索"
+            aria-label="联网搜索"
+            @click="emit('toggleWebSearch')"
+          >
+            <Globe class="size-[14px]" />
+            <span class="hidden md:inline">联网</span>
+          </button>
+
+          <button
+            v-if="props.hasCanvasArtifact"
+            type="button"
+            class="inline-flex cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-[12.5px] font-medium transition-colors hover:bg-accent/70"
+            :class="
+              props.includeCanvasContext ? 'bg-accent/70 text-foreground' : 'text-muted-foreground'
+            "
+            :aria-pressed="props.includeCanvasContext"
+            title="提问时附带右侧协作文档画布正文作为参考"
+            aria-label="附带画布上下文"
+            @click="emit('toggleCanvasContext')"
+          >
+            <FileText class="size-[14px]" />
+            <span class="hidden md:inline">附带画布</span>
+          </button>
         </div>
 
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-1.5">
+          <button
+            type="button"
+            class="inline-flex cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-[12px] font-medium text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
+            :class="props.runtimeOverrideCount > 0 ? 'bg-accent/70 text-foreground' : ''"
+            title="会话参数覆盖与上下文检视"
+            aria-label="会话参数设置"
+            @click="emit('openContextDrawer')"
+          >
+            <SlidersHorizontal class="size-3.5" />
+            <span
+              v-if="props.runtimeOverrideCount > 0"
+              class="rounded-full bg-foreground px-1.5 text-[9.5px] tabular-nums text-background"
+            >
+              {{ props.runtimeOverrideCount }}
+            </span>
+          </button>
+
           <DropdownMenu v-if="props.agents.length > 0 && activeAgent">
             <DropdownMenuTrigger as-child>
               <button
                 type="button"
-                class="inline-flex max-w-[168px] cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-foreground transition-all duration-150 hover:bg-accent/70 active:scale-[0.97]"
+                class="inline-flex max-w-[156px] cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-foreground transition-all duration-150 hover:bg-accent/70 active:scale-[0.97]"
                 title="切换当前对话智能体"
               >
                 <span

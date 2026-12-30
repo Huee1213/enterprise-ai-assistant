@@ -88,3 +88,32 @@ export async function saveArtifactToKb(
   }>(`/artifacts/${artifactId}/save-to-kb`, { kb_id: kbId })
   return data
 }
+
+export async function diffArtifactVersions(
+  artifactId: string,
+  fromVersion: number,
+  toVersion: string | number = 'draft',
+): Promise<import('@/types').ArtifactDiffResponse> {
+  const { data } = await apiClient.get<import('@/types').ArtifactDiffResponse>(
+    `/artifacts/${artifactId}/diff`,
+    { params: { from_version: fromVersion, to_version: String(toVersion) } },
+  )
+  return data
+}
+
+export async function aiEditArtifact(
+  artifactId: string,
+  payload: {
+    action: string
+    instruction?: string
+    content_html?: string
+    content_markdown?: string
+    selected_text?: string
+  },
+): Promise<import('@/types').ArtifactAiEditResponse> {
+  const { data } = await apiClient.post<import('@/types').ArtifactAiEditResponse>(
+    `/artifacts/${artifactId}/ai-edit`,
+    payload,
+  )
+  return data
+}

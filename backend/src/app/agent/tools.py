@@ -58,7 +58,9 @@ def build_builtin_tools(
             if not hits:
                 return "知识库中未检索到相关内容。"
             for h in hits:
-                captured_sources.append(h)
+                item = dict(h)
+                item.setdefault("source_type", "kb")
+                captured_sources.append(item)
             parts = []
             for i, h in enumerate(hits, 1):
                 parts.append(
@@ -86,9 +88,22 @@ def build_builtin_tools(
                     return "未搜索到相关网页结果。"
                 lines = []
                 for idx, r in enumerate(results, 1):
-                    title = r.get("title", "")
-                    url = r.get("url", "")
-                    snippet = r.get("content", "")
+                    title = str(r.get("title") or "").strip()
+                    url = str(r.get("url") or "").strip()
+                    snippet = str(r.get("content") or "").strip()
+                    captured_sources.append(
+                        {
+                            "source_type": "web",
+                            "source": title or url,
+                            "title": title,
+                            "url": url,
+                            "kb_name": "实时联网检索",
+                            "chunk_index": idx,
+                            "score": round(max(0.5, 1.0 - (idx - 1) * 0.08), 3),
+                            "content": snippet,
+                            "match_type": "web",
+                        }
+                    )
                     lines.append(f"[{idx}] {title}\nURL: {url}\n摘要: {snippet}")
                 return "\n\n".join(lines)
             except Exception as exc:
