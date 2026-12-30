@@ -76,7 +76,7 @@ is_named_tunnel() {
 
 get_tunnel_url() {
   local url
-  url="$(docker logs "${TUNNEL_CONTAINER}" 2>&1 | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | tail -n 1 || true)"
+  url="$(docker logs "${TUNNEL_CONTAINER}" 2>&1 | grep -Eo 'https://[a-z0-9-]+(\.[a-z0-9-]+)*\.trycloudflare\.com' | tail -n 1 || true)"
   printf '%s' "$url"
 }
 

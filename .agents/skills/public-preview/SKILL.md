@@ -38,7 +38,7 @@ CLOUDFLARE_TUNNEL_TOKEN=... ./scripts/public-preview.sh up --no-build
 ## 关键约束
 
 1. **禁止在验证阶段登录 `admin`**：`Workspace.sso_conflict_enabled` 默认开启，调用 `/api/v1/auth/login` 会导致用户首次登录触发 `409 SESSION_CONFLICT`。验证公网入口时仅检查 `GET /`（HTTP 200 HTML）和 `GET /health`。
-2. **禁止提交敏感信息**：切勿提交 `.env`、`searxng/settings.yml` 或 `CLOUDFLARE_TUNNEL_TOKEN`；未由用户提供真实密钥时保持 `LLM_API_KEY` 留空（本地 FastEmbed `local/BAAI/bge-small-en-v1.5` 默认就绪）。
+2. **禁止提交敏感信息与隔离宿主环境变量**：切勿提交 `.env`、`searxng/settings.yml` 或 `CLOUDFLARE_TUNNEL_TOKEN`；未由用户提供真实密钥时保持 `LLM_API_KEY` 留空（本地 FastEmbed `local/BAAI/bge-small-en-v1.5` 默认就绪）。若宿主 Shell 已预先导出 `LLM_API_KEY`（如云端代理占位变量），`docker compose` 会优先继承并覆盖 `.env` 中的留空值，启动时须通过 `env -u LLM_API_KEY ./scripts/public-preview.sh up` 清除该变量。
 3. **返回结果要求**：暴露 Quick Tunnel 后，创建 `UserFacing: true` 的 `.url.json` 链接卡片，并向用户简洁汇报：
    - 公网访问地址与 `/health` 状态
    - 容器运行状态
