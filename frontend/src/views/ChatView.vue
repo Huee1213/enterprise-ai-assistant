@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle } from 'reka-ui'
 import {
@@ -42,6 +43,7 @@ import { deleteChatAttachment, parseChatAttachments } from '@/api/chat'
 import { useAgentProfilesQuery } from '@/queries/agents'
 import { useKnowledgeBasesQuery } from '@/queries/documents'
 import { useFoldersQuery, useInvalidateFolders } from '@/queries/folders'
+import { usePromptsQuery } from '@/queries/prompts'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { handleMarkdownCopyClick, renderMarkdown } from '@/utils/markdown'
 import { filterUploadFiles, SUPPORTED_FORMAT_HINT, UPLOAD_BATCH_SIZE } from '@/utils/upload'
@@ -77,11 +79,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 
 type CanvasMotion = 'idle' | 'opening' | 'closing' | 'closing-max' | 'expanding' | 'restoring'
 
+const route = useRoute()
+const router = useRouter()
 const chat = useChatStore()
 const preferences = usePreferencesStore()
 const kbQuery = useKnowledgeBasesQuery(false)
 const agentsQuery = useAgentProfilesQuery(true, 'available')
 const foldersQuery = useFoldersQuery(true)
+const promptsQuery = usePromptsQuery(true)
 const invalidateFolders = useInvalidateFolders()
 const scrollRef = useTemplateRef<HTMLDivElement>('scrollRef')
 const chatPanelRef = useTemplateRef<{ getSize?: () => number }>('chatPanelRef')
@@ -131,6 +136,11 @@ const activeAgent = computed<AgentProfile | null>(() => {
   }
   return list.find((a) => a.is_default) ?? list[0] ?? null
 })
+const activePrompt = computed(() => {
+  const pid = conv.value?.prompt_id
+  if (!pid) return null
+  return (promptsQuery.data.value ?? []).find((p) => p.id === pid) ?? null
+})
 const folders = computed(() => foldersQuery.data.value ?? [])
 const activeFolder = computed<ConversationFolder | null>(() => {
   const fid = conv.value?.folder_id
@@ -154,6 +164,44 @@ watch(availableAgents, (list) => {
     if (def) chat.setSelectedAgent(def.id)
   }
 })
+
+const startingFromPrompt = ref(false)
+watch(
+  () => route.query.prompt_id,
+  async (rawPid) => {
+    const pid = typeof rawPid === 'string' ? rawPid.trim() : ''
+    if (!pid || startingFromPrompt.value) return
+    startingFromPrompt.value = true
+    const nextQuery = { ...route.query }
+    delete nextQuery.prompt_id
+    void router.replace({ query: nextQuery })
+    try {
+      const matched = (promptsQuery.data.value ?? []).find((p) => p.id === pid)
+      await chat.createNewConversation({
+        prompt_id: pid,
+        title: matched ? `调试 · ${matched.name}` : '提示词对话',
+      })
+      toast.success(
+        matched ? `已启用提示词「${matched.name}」进行对话` : '已启用提示词模板进行对话',
+      )
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '绑定提示词创建对话失败')
+    } finally {
+      startingFromPrompt.value = false
+    }
+  },
+  { immediate: true },
+)
+
+async function handleClearPrompt() {
+  if (!conv.value) return
+  try {
+    await chat.setConversationPrompt(conv.value.id, null)
+    toast.success('已解除提示词绑定')
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '解除绑定失败')
+  }
+}
 
 async function handleSelectAgent(agentId: string) {
   const target = availableAgents.value.find((a) => a.id === agentId)
@@ -959,6 +1007,26 @@ watch(
           />
           <component :is="resolveAgentIcon(activeAgent.icon)" class="size-2.5 shrink-0" />
           <span class="max-w-[120px] truncate">{{ activeAgent.name }}</span>
+        </span>
+
+        <!-- Active Prompt Pill -->
+        <span
+          v-if="conv?.prompt_id"
+          class="hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-surface-pill px-2 py-0.5 text-[10.5px] text-foreground sm:inline-flex"
+        >
+          <FileText class="size-2.5 shrink-0 text-muted-foreground" />
+          <span class="max-w-[120px] truncate">
+            {{ activePrompt?.name || `提示词 ${conv.prompt_id.slice(0, 6)}` }}
+          </span>
+          <button
+            type="button"
+            class="ml-0.5 cursor-pointer rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            aria-label="解除提示词绑定"
+            title="解除提示词绑定"
+            @click="handleClearPrompt"
+          >
+            <X class="size-2.5" />
+          </button>
         </span>
 
         <!-- Active Folder Instructions Indicator -->

@@ -157,6 +157,7 @@ export async function updateConversationMeta(
     title?: string
     folder_id?: string | null
     agent_id?: string | null
+    prompt_id?: string | null
     is_pinned?: boolean
     is_archived?: boolean
     mode?: 'agent' | 'rag'
@@ -254,6 +255,7 @@ export async function createConversationApi(payload: {
   title?: string
   folder_id?: string | null
   agent_id?: string | null
+  prompt_id?: string | null
   mode?: 'agent' | 'rag'
   kb_ids?: string[]
   create_artifact?: boolean

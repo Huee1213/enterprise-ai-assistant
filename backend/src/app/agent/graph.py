@@ -91,8 +91,10 @@ def _build_system_prompt(
     *,
     has_attachments: bool = False,
 ) -> str:
-    base = str(cfg.get("system_prompt") or "").strip() or (
-        "你是企业 AI 知识助手。优先依据知识库回答并标注引用来源，简洁准确。"
+    base = (
+        str(cfg.get("prompt_system_message") or "").strip()
+        or str(cfg.get("system_prompt") or "").strip()
+        or "你是企业 AI 知识助手。优先依据知识库回答并标注引用来源，简洁准确。"
     )
     parts = [base]
     folder_prompt = str(cfg.get("folder_system_prompt") or "").strip()

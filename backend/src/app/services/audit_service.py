@@ -122,7 +122,14 @@ _ACTION_LABELS: dict[str, str] = {
     "usage.pricing_delete": "删除自定义模型单价",
     "usage.pricing_recalculate": "重算历史估算费用",
     "prompt.create": "创建提示词模板",
+    "prompt.update": "更新提示词草稿",
     "prompt.publish": "发布提示词版本",
+    "prompt.clone": "克隆提示词模板",
+    "prompt.rollback": "回滚提示词版本",
+    "prompt.archive": "归档提示词模板",
+    "prompt.restore": "恢复提示词模板",
+    "prompt.import": "导入提示词模板",
+    "prompt.to_eval": "从提示词沉淀评测用例",
     "prompt.delete": "删除提示词模板",
     "eval.case_from_trace": "从追踪沉淀评测用例",
     "job.trigger_reindex": "触发全量重索引",
@@ -896,6 +903,7 @@ def _apply_trace_base_stmt(
     source: str = "",
     conversation_id: str = "",
     agent_id: str = "",
+    prompt_id: str = "",
     request_id: str = "",
     days: int | None = None,
     start_time: str = "",
@@ -932,6 +940,8 @@ def _apply_trace_base_stmt(
         stmt = stmt.where(LlmUsageLog.conversation_id == conversation_id)
     if agent_id:
         stmt = stmt.where(LlmUsageLog.agent_id == agent_id)
+    if prompt_id:
+        stmt = stmt.where(LlmUsageLog.prompt_id == prompt_id)
     if request_id:
         stmt = stmt.where(LlmUsageLog.request_id == request_id)
 
@@ -960,6 +970,7 @@ async def list_traces(
     source: str = "",
     conversation_id: str = "",
     agent_id: str = "",
+    prompt_id: str = "",
     request_id: str = "",
     days: int | None = None,
     start_time: str = "",
@@ -979,6 +990,7 @@ async def list_traces(
         source=source,
         conversation_id=conversation_id,
         agent_id=agent_id,
+        prompt_id=prompt_id,
         request_id=request_id,
         days=days,
         start_time=start_time,
@@ -1257,6 +1269,7 @@ async def export_traces(
         source=filters.get("source", ""),
         conversation_id=filters.get("conversation_id", ""),
         agent_id=filters.get("agent_id", ""),
+        prompt_id=filters.get("prompt_id", ""),
         request_id=filters.get("request_id", ""),
         days=filters.get("days"),
         start_time=filters.get("start_time", ""),

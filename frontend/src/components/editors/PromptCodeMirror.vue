@@ -20,12 +20,14 @@ interface Props {
   variables?: string[]
   placeholder?: string
   readonly?: boolean
+  minHeight?: string
 }
 
 const props = withDefaults(defineProps<Props>(), {
   variables: () => [],
   placeholder: '输入系统提示词，使用 {{variable}} 声明动态变量...',
   readonly: false,
+  minHeight: '280px',
 })
 
 const emit = defineEmits<{
@@ -82,6 +84,18 @@ function variableCompletion(context: CompletionContext) {
   }
 }
 
+function insertText(snippet: string) {
+  if (!view || props.readonly) return
+  const sel = view.state.selection.main
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert: snippet },
+    selection: { anchor: sel.from + snippet.length },
+  })
+  view.focus()
+}
+
+defineExpose({ insertText })
+
 onMounted(() => {
   if (!containerRef.value) return
   const state = EditorState.create({
@@ -127,5 +141,5 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="containerRef" class="cm-prompt-editor min-h-[340px] w-full" />
+  <div ref="containerRef" class="cm-prompt-editor w-full" :style="{ minHeight }" />
 </template>

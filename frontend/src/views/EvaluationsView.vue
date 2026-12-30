@@ -65,6 +65,9 @@ const aiGenKbIds = ref<string[]>([])
 const runDialogOpen = ref(false)
 const runInitialDatasetId = ref('')
 const runInitialAgentId = ref('')
+const runInitialPromptId = ref('')
+const runInitialPromptBaselineVersion = ref('')
+const runInitialPromptCandidateVersion = ref('')
 const runCloneSource = ref<EvalRunItem | null>(null)
 
 const detailSheetOpen = ref(false)
@@ -75,11 +78,39 @@ watch(
   (val) => {
     if (typeof val === 'string' && val.trim()) {
       runCloneSource.value = null
+      runInitialPromptId.value = ''
+      runInitialPromptBaselineVersion.value = ''
+      runInitialPromptCandidateVersion.value = ''
       runInitialDatasetId.value = datasets.value[0]?.id ?? ''
       runInitialAgentId.value = val.trim()
       runDialogOpen.value = true
       const nextQuery = { ...route.query }
       delete nextQuery.agent_id
+      void router.replace({ query: nextQuery })
+    }
+  },
+  { immediate: true },
+)
+
+watch(
+  () => route.query.prompt_id,
+  (val) => {
+    if (typeof val === 'string' && val.trim()) {
+      runCloneSource.value = null
+      runInitialAgentId.value = ''
+      runInitialDatasetId.value = datasets.value[0]?.id ?? ''
+      runInitialPromptId.value = val.trim()
+      runInitialPromptBaselineVersion.value =
+        typeof route.query.baseline_version === 'string' ? route.query.baseline_version.trim() : ''
+      runInitialPromptCandidateVersion.value =
+        typeof route.query.candidate_version === 'string'
+          ? route.query.candidate_version.trim()
+          : ''
+      runDialogOpen.value = true
+      const nextQuery = { ...route.query }
+      delete nextQuery.prompt_id
+      delete nextQuery.baseline_version
+      delete nextQuery.candidate_version
       void router.replace({ query: nextQuery })
     }
   },
@@ -388,6 +419,9 @@ async function onRunsChanged() {
       :datasets="datasets"
       :initial-dataset-id="runInitialDatasetId"
       :initial-agent-id="runInitialAgentId"
+      :initial-prompt-id="runInitialPromptId"
+      :initial-prompt-baseline-version="runInitialPromptBaselineVersion"
+      :initial-prompt-candidate-version="runInitialPromptCandidateVersion"
       :initial-run="runCloneSource"
       @created="onRunCreated"
     />

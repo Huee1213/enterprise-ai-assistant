@@ -31,6 +31,7 @@ from app.models.chat import (
     Message,
 )
 from app.models.knowledge import Document, KnowledgeBase
+from app.models.platform import PromptTemplate
 from app.schemas import (
     BulkConversationActionRequest,
     BulkDeleteConvsRequest,
@@ -53,6 +54,7 @@ from app.services import (
     folder_service,
     memory_service,
     platform_service,
+    prompt_service,
     retrieval_service,
     usage_quota_service,
     workspace_service,
@@ -109,6 +111,36 @@ async def _apply_folder_context(
     out["folder_name"] = folder.name
     out["folder_system_prompt"] = folder.system_prompt.strip()
     return out
+
+
+async def _apply_prompt_context(
+    db: AsyncSession,
+    current_user: dict[str, Any],
+    conv: Conversation,
+    cfg: dict[str, Any],
+    explicit_prompt_id: str | None = None,
+) -> tuple[dict[str, Any], str | None, str]:
+    """Load, ACL-check, render, and apply a bound PromptTemplate into runtime cfg."""
+    target_pid = (explicit_prompt_id or "").strip() or (getattr(conv, "prompt_id", None) or "").strip()
+    if not target_pid:
+        return cfg, None, ""
+    p = (
+        await db.execute(select(PromptTemplate).where(PromptTemplate.id == target_pid))
+    ).scalar_one_or_none()
+    if not p or not prompt_service.can_user_read_prompt(p, current_user):
+        return cfg, None, ""
+    rendered = prompt_service.resolve_render_payload(p)
+    out = dict(cfg)
+    out["prompt_id"] = p.id
+    out["prompt_name"] = p.name
+    if rendered["rendered_system"].strip():
+        out["prompt_system_message"] = rendered["rendered_system"].strip()
+    mc = p.model_cfg if isinstance(p.model_cfg, dict) else {}
+    if mc.get("temperature") is not None:
+        out["llm_temperature"] = float(mc["temperature"])
+    if mc.get("max_tokens"):
+        out["llm_max_tokens"] = int(mc["max_tokens"])
+    return out, p.id, p.name
 
 
 async def _ensure_conversation(
@@ -294,6 +326,9 @@ async def chat_stream(
         prompt_id=body.prompt_id,
     )
     cfg = await _apply_folder_context(db, user_id, conv, cfg)
+    cfg, applied_prompt_id, applied_prompt_name = await _apply_prompt_context(
+        db, current_user, conv, cfg, explicit_prompt_id=body.prompt_id
+    )
     cfg = await _apply_workspace_policies(db, user_id, cfg)
     current_attachments = (
         await attachment_service.load_attachments(user_id, body.attachment_ids)
@@ -357,6 +392,8 @@ async def chat_stream(
                 "agent_id": agent_meta.get("agent_id"),
                 "agent_name": agent_meta.get("agent_name"),
                 "agent_version": agent_meta.get("agent_version"),
+                "prompt_id": applied_prompt_id,
+                "prompt_name": applied_prompt_name or None,
             },
         )
         summary: dict[str, Any] = {
@@ -540,7 +577,7 @@ async def chat_stream(
                 username=username,
                 conversation_id=conv.id,
                 agent_id=agent_meta.get("agent_id"),
-                prompt_id=body.prompt_id,
+                prompt_id=applied_prompt_id or body.prompt_id,
                 api_key_id=current_user.get("api_key_id"),
                 mode=mode,
                 provider=str(cfg.get("llm_provider") or ""),
@@ -762,6 +799,9 @@ async def chat_simple(
         prompt_id=body.prompt_id,
     )
     cfg = await _apply_folder_context(db, user_id, conv, cfg)
+    cfg, applied_prompt_id, applied_prompt_name = await _apply_prompt_context(
+        db, current_user, conv, cfg, explicit_prompt_id=body.prompt_id
+    )
     cfg = await _apply_workspace_policies(db, user_id, cfg)
     current_attachments = (
         await attachment_service.load_attachments(user_id, body.attachment_ids)
@@ -815,15 +855,20 @@ async def chat_simple(
                 cfg=cfg,
             )
             sources_out = hits
+            prompt_note = (
+                f"（已应用提示词模板「{applied_prompt_name}」）" if applied_prompt_name else ""
+            )
             reply_text = (
-                f"已检索命中 {len(hits)} 条相关切片：\n\n{hits[0]['content']}"
+                f"{prompt_note}已检索命中 {len(hits)} 条相关切片：\n\n{hits[0]['content']}"
                 if hits
-                else f"已收到问题：「{effective_message[:120]}」。当前未配置外部 LLM 密钥。"
+                else f"{prompt_note}已收到问题：「{effective_message[:120]}」。当前未配置外部 LLM 密钥。"
             )
         p_tok = max(16, len(effective_message))
         c_tok = max(24, len(reply_text))
         res = {
             "conversation_id": conv.id,
+            "prompt_id": applied_prompt_id,
+            "prompt_name": applied_prompt_name or None,
             "answer": reply_text,
             "sources": sources_out,
             "steps": [],
@@ -850,6 +895,8 @@ async def chat_simple(
             attachment_images=att_images,
             attachment_sources=att_sources,
         )
+        res["prompt_id"] = applied_prompt_id
+        res["prompt_name"] = applied_prompt_name or None
     usage = res.get("usage") or {}
     db.add(
         Message(
@@ -870,7 +917,7 @@ async def chat_simple(
         username=current_user.get("username", ""),
         conversation_id=conv.id,
         agent_id=agent_meta.get("agent_id"),
-        prompt_id=body.prompt_id,
+        prompt_id=applied_prompt_id or body.prompt_id,
         api_key_id=current_user.get("api_key_id"),
         mode=mode,
         provider=str(cfg.get("llm_provider") or ""),
@@ -887,6 +934,8 @@ async def chat_simple(
         trace_detail={
             "agent_id": agent_meta.get("agent_id"),
             "agent_name": agent_meta.get("agent_name"),
+            "prompt_id": applied_prompt_id,
+            "prompt_name": applied_prompt_name or None,
             "spans": res.get("steps") or [],
         },
     )
@@ -1157,8 +1206,26 @@ async def create_conversation(
     )
     resolved_agent_id = active_agent.id if active_agent else None
 
+    clean_prompt_id = (body.prompt_id or "").strip() or None
+    bound_prompt: PromptTemplate | None = None
+    if clean_prompt_id:
+        p_row = (
+            await db.execute(select(PromptTemplate).where(PromptTemplate.id == clean_prompt_id))
+        ).scalar_one_or_none()
+        if not p_row or not prompt_service.can_user_read_prompt(p_row, current_user):
+            raise NotFoundError("目标提示词模板不存在或无权使用")
+        bound_prompt = p_row
+
     if body.kb_ids is not None:
         resolved_kb_ids = list(body.kb_ids)
+    elif (
+        bound_prompt
+        and isinstance(bound_prompt.default_kb_ids, list)
+        and bound_prompt.default_kb_ids
+    ):
+        resolved_kb_ids = await retrieval_service.get_allowed_kb_ids(
+            db, current_user, list(bound_prompt.default_kb_ids), admin_bypass=False
+        )
     elif folder and isinstance(folder.default_kb_ids, list) and folder.default_kb_ids:
         resolved_kb_ids = await retrieval_service.get_allowed_kb_ids(
             db, current_user, list(folder.default_kb_ids), admin_bypass=False
@@ -1175,7 +1242,10 @@ async def create_conversation(
         user_id=user_id,
         folder_id=clean_folder_id,
         agent_id=resolved_agent_id,
-        title=(body.title or "新对话").strip()[:200],
+        prompt_id=clean_prompt_id,
+        title=(body.title or (f"调试 · {bound_prompt.name}" if bound_prompt else "新对话")).strip()[
+            :200
+        ],
         mode=resolved_mode,
         kb_ids=resolved_kb_ids,
     )
@@ -1384,6 +1454,18 @@ async def patch_conversation(
             conv.agent_id = target_agent.id
         else:
             conv.agent_id = None
+    if "prompt_id" in updates:
+        raw_pid = updates["prompt_id"]
+        clean_pid = (str(raw_pid).strip() or None) if raw_pid is not None else None
+        if clean_pid:
+            p_row = (
+                await db.execute(select(PromptTemplate).where(PromptTemplate.id == clean_pid))
+            ).scalar_one_or_none()
+            if not p_row or not prompt_service.can_user_read_prompt(p_row, current_user):
+                raise NotFoundError("目标提示词模板不存在或无权使用")
+            conv.prompt_id = p_row.id
+        else:
+            conv.prompt_id = None
     if "is_pinned" in updates and updates["is_pinned"] is not None:
         conv.is_pinned = bool(updates["is_pinned"])
     if "is_archived" in updates and updates["is_archived"] is not None:

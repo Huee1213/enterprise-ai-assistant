@@ -386,6 +386,7 @@ class ChatRequest(BaseModel):
 class CreateConversationRequest(BaseModel):
     folder_id: str | None = None
     agent_id: str | None = None
+    prompt_id: str | None = None
     title: str = "新对话"
     mode: str | None = None
     kb_ids: list[str] | None = None
@@ -396,6 +397,7 @@ class ConversationUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     folder_id: str | None = None
     agent_id: str | None = None
+    prompt_id: str | None = None
     is_pinned: bool | None = None
     is_archived: bool | None = None
     mode: str | None = None
@@ -627,15 +629,41 @@ class ArtifactSaveToKbRequest(BaseModel):
 # ── Prompts & Studio ──────────────────────────────────────────────────────
 
 
+class PromptVariableSpec(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    label: str = Field(default="", max_length=80)
+    type: Literal["string", "text", "number", "enum", "boolean", "json"] = "string"
+    required: bool = False
+    default: str = ""
+    description: str = Field(default="", max_length=240)
+    options: list[str] = Field(default_factory=list)
+
+
+class PromptTestCaseSpec(BaseModel):
+    id: str = Field(default="", max_length=64)
+    name: str = Field(default="", max_length=120)
+    message: str = Field(default="", max_length=4000)
+    variable_values: dict[str, Any] = Field(default_factory=dict)
+    expected: str = Field(default="", max_length=4000)
+    kb_ids: list[str] = Field(default_factory=list)
+
+
 class PromptCreate(BaseModel):
     name: str = Field(default="新建提示词", min_length=1, max_length=160)
     category: str = "自定义"
     description: str = ""
-    visibility: str = "workspace"
+    visibility: str | None = None
+    allowed_departments: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    is_pinned: bool = False
     system_message: str = ""
+    user_template: str = ""
     variables: list[str] = Field(default_factory=list)
+    variable_schema: list[dict[str, Any]] = Field(default_factory=list)
     variable_values: dict[str, Any] = Field(default_factory=dict)
     model_config_data: dict[str, Any] = Field(default_factory=dict, alias="model_config")
+    default_kb_ids: list[str] = Field(default_factory=list)
+    test_cases: list[dict[str, Any]] = Field(default_factory=list)
     tools: list[dict[str, Any]] = Field(default_factory=list)
 
     model_config = {"populate_by_name": True}
@@ -646,36 +674,103 @@ class PromptUpdate(BaseModel):
     category: str | None = None
     description: str | None = None
     visibility: str | None = None
+    allowed_departments: list[str] | None = None
+    tags: list[str] | None = None
+    is_pinned: bool | None = None
     system_message: str | None = None
+    user_template: str | None = None
     variables: list[str] | None = None
+    variable_schema: list[dict[str, Any]] | None = None
     variable_values: dict[str, Any] | None = None
     model_config_data: dict[str, Any] | None = Field(default=None, alias="model_config")
+    default_kb_ids: list[str] | None = None
+    test_cases: list[dict[str, Any]] | None = None
     tools: list[dict[str, Any]] | None = None
 
     model_config = {"populate_by_name": True}
 
 
 class PromptPublishRequest(BaseModel):
-    note: str = ""
+    note: str = Field(default="", max_length=240)
+    version_tag: str = Field(default="", max_length=40)
+    updates: dict[str, Any] | None = None
+
+
+class PromptRollbackRequest(BaseModel):
+    as_draft: bool = False
+    note: str = Field(default="", max_length=240)
+
+
+class PromptStatusRequest(BaseModel):
+    status: Literal["draft", "published", "archived"]
+
+
+class PromptCloneRequest(BaseModel):
+    name: str = Field(default="", max_length=160)
+    visibility: str | None = None
+
+
+class PromptImportRequest(BaseModel):
+    payload: dict[str, Any]
 
 
 class PromptGenerateRequest(BaseModel):
     idea: str = Field(..., min_length=1, max_length=2000)
+    category: str = ""
+    visibility: str | None = None
+    target_model: str = ""
+    format: Literal["text", "json_object", "json_schema"] = "text"
+
+
+class PromptOptimizeRequest(BaseModel):
+    goal: Literal["guardrails", "concise", "structured", "few_shot", "rag_citation", "custom"] = (
+        "guardrails"
+    )
+    custom_instruction: str = Field(default="", max_length=1000)
+    system_message: str | None = None
+    user_template: str | None = None
+
+
+class PromptRenderPreviewRequest(BaseModel):
+    system_message: str | None = None
+    user_template: str | None = None
+    message: str = Field(default="", max_length=16000)
+    variable_values: dict[str, Any] = Field(default_factory=dict)
+    version: int | None = None
 
 
 class PromptPlaygroundRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=16000)
+    message: str = Field(default="", max_length=16000)
     variable_values: dict[str, Any] = Field(default_factory=dict)
+    history: list[dict[str, str]] = Field(default_factory=list)
     model_override: str | None = None
+    version: int | None = None
+    draft_override: dict[str, Any] | None = None
     kb_ids: list[str] = Field(default_factory=list)
+    top_k: int = Field(default=4, ge=1, le=20)
 
 
 class PromptCompareRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=16000)
+    message: str = Field(default="", max_length=16000)
     variable_values: dict[str, Any] = Field(default_factory=dict)
+    compare_mode: Literal["models", "versions"] = "models"
     model_a: str | None = None
     model_b: str | None = None
+    side_a: dict[str, Any] | None = None
+    side_b: dict[str, Any] | None = None
     kb_ids: list[str] = Field(default_factory=list)
+    top_k: int = Field(default=4, ge=1, le=20)
+
+
+class PromptToEvalRequest(BaseModel):
+    dataset_id: str | None = None
+    new_dataset_name: str = ""
+    category: str = "提示词回归"
+    query: str = Field(..., min_length=1, max_length=4000)
+    expected: str = ""
+    context_hint: str = ""
+    kb_ids: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
 
 
 # ── Agent Profiles ────────────────────────────────────────────────────────

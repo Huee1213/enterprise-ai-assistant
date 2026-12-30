@@ -348,6 +348,10 @@ def resolve_route_policy(method: str, path: str) -> tuple[str, list[str]]:
     if _prefix_match(p, "/api/v1/prompts"):
         if m == "GET":
             return ("require_all", ["prompts:read"])
+        if m == "POST" and p.endswith("/render"):
+            return ("require_all", ["prompts:read"])
+        if m == "POST" and p.endswith("/to-eval"):
+            return ("require_all", ["prompts:read", "evals:write"])
         if m == "POST" and (p.endswith("/playground/stream") or p.endswith("/compare/stream")):
             return ("require_all", ["prompts:run"])
         return ("require_all", ["prompts:write"])

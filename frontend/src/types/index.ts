@@ -1006,11 +1006,41 @@ export interface CanvasArtifact {
 export interface PromptModelConfig {
   model: string
   format: 'text' | 'json_object' | 'json_schema'
+  json_schema?: Record<string, unknown> | null
   tool_choice: string
   temperature: number
   max_tokens: number
   top_p: number
+  presence_penalty?: number
+  frequency_penalty?: number
   store: boolean
+}
+
+export type PromptVariableType = 'string' | 'text' | 'number' | 'enum' | 'boolean' | 'json'
+
+export interface PromptVariableSpec {
+  name: string
+  label: string
+  type: PromptVariableType
+  required: boolean
+  default: string
+  description: string
+  options: string[]
+}
+
+export interface PromptTestCase {
+  id: string
+  name: string
+  message: string
+  variable_values: Record<string, string>
+  expected: string
+  kb_ids: string[]
+}
+
+export interface PromptBoundAgent {
+  id: string
+  name: string
+  status: string
 }
 
 export interface PromptToolBinding {
@@ -1023,12 +1053,19 @@ export interface PromptToolBinding {
 export interface PromptVersionItem {
   id: number
   version: number
+  version_tag?: string
   status: string
+  author_id?: string | null
   author: string
   note: string
   system_message: string
+  user_template?: string
   variables: string[]
+  variable_schema?: PromptVariableSpec[]
+  variable_values?: Record<string, string>
   model_config: Partial<PromptModelConfig>
+  default_kb_ids?: string[]
+  tags?: string[]
   tools: PromptToolBinding[]
   saved_at: string
 }
@@ -1040,24 +1077,180 @@ export interface PromptTemplate {
   description: string
   owner_id?: string | null
   author: string
-  visibility: string
-  status: 'draft' | 'published' | string
+  visibility: 'workspace' | 'department' | 'private' | string
+  allowed_departments?: string[]
+  tags?: string[]
+  is_pinned?: boolean
+  status: 'draft' | 'published' | 'archived' | string
   current_version: number
+  version_count?: number
   system_message: string
+  user_template?: string
   variables: string[]
+  variable_schema?: PromptVariableSpec[]
   variable_values: Record<string, string>
   model_config: PromptModelConfig
+  default_kb_ids?: string[]
+  test_cases?: PromptTestCase[]
   tools: PromptToolBinding[]
+  published_at?: string | null
   updated_at: string
   created_at: string
   versions: PromptVersionItem[]
+  bound_agent_count?: number
+  bound_agents?: PromptBoundAgent[]
+  eval_run_count?: number
+  calls_7d?: number
+  tokens_7d?: number
+  avg_latency_ms?: number
+  can_edit?: boolean
+  can_delete?: boolean
+  can_publish_shared?: boolean
+}
+
+export interface PromptsSummary {
+  total: number
+  published: number
+  draft: number
+  archived: number
+  private_count: number
+  shared_count: number
+  calls_7d: number
+  tokens_7d: number
+  bound_agents_total: number
+}
+
+export interface PromptModelOption {
+  id: string
+  display_name: string
+  provider: string
+  input_price_per_m: number
+  output_price_per_m: number
+  is_default: boolean
+}
+
+export interface PromptStarterTemplate {
+  id: string
+  name: string
+  category: string
+  description: string
+  tags: string[]
+  system_message: string
+  user_template: string
+  variable_schema: PromptVariableSpec[]
+  variable_values: Record<string, string>
+  model_config: Partial<PromptModelConfig>
+  test_cases: PromptTestCase[]
+}
+
+export interface PromptOptimizeGoal {
+  key: 'guardrails' | 'concise' | 'structured' | 'few_shot' | 'rag_citation' | 'custom'
+  label: string
+  description: string
+}
+
+export interface PromptsMeta {
+  default_model: string
+  llm_provider: string
+  llm_configured: boolean
+  can_manage_shared: boolean
+  recommended_models: PromptModelOption[]
+  categories: string[]
+  departments: string[]
+  starter_templates: PromptStarterTemplate[]
+  optimize_goals: PromptOptimizeGoal[]
+}
+
+export interface PromptDiffLine {
+  type: 'context' | 'add' | 'remove' | 'hunk'
+  text: string
+}
+
+export interface PromptDiffResult {
+  from_version: string
+  to_version: string
+  from_label: string
+  to_label: string
+  system_diff_lines: PromptDiffLine[]
+  user_diff_lines: PromptDiffLine[]
+  added_lines: number
+  removed_lines: number
+  config_changes: { field: string; before: unknown; after: unknown }[]
+  variable_changes: { added: string[]; removed: string[] }
+  kb_changes: { added: string[]; removed: string[] }
+}
+
+export interface PromptDetailResponse {
+  prompt: PromptTemplate
+  versions: PromptVersionItem[]
+  bound_agents: PromptBoundAgent[]
+  recent_eval_runs: {
+    id: string
+    name: string
+    dataset_name: string
+    status: string
+    pass_rate_a: number
+    pass_rate_b: number
+    avg_score_a: number
+    avg_score_b: number
+    created_at: string
+  }[]
+  metrics_7d: {
+    calls_7d: number
+    tokens_7d: number
+    errors_7d: number
+    avg_latency_ms: number
+    p95_latency_ms: number
+    cost_usd_7d: number
+    daily: { date: string; calls: number; tokens: number; errors: number }[]
+  }
+}
+
+export interface PromptRenderPreview {
+  rendered_system: string
+  rendered_user: string
+  effective_user_message: string
+  merged_variables: Record<string, string>
+  missing_required: string[]
+  unresolved_variables: string[]
+  estimated_tokens: number
 }
 
 export interface PromptOptimizeResult {
   prompt_id: string
+  goal?: string
   suggestions: string[]
   diff_preview: string
+  diff_lines?: PromptDiffLine[]
+  added_lines?: number
+  removed_lines?: number
+  estimated_token_delta?: number
   optimized_system_message: string
+  optimized_user_template?: string
+}
+
+export interface PromptValidationResult {
+  valid: boolean
+  format: string
+  errors: string[]
+  parsed_preview?: string
+}
+
+export interface PromptPlaygroundSource {
+  index: number
+  source: string
+  kb_name?: string
+  chunk_index: number
+  score: number
+  content: string
+}
+
+export interface PromptToEvalResult {
+  dataset_id: string
+  dataset_name: string
+  created_dataset: boolean
+  case_id: string
+  case_count: number
 }
 
 export type AgentIconKey =

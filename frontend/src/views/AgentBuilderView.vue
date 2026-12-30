@@ -29,6 +29,7 @@ import {
 } from '@lucide/vue'
 import {
   cloneAgentProfile,
+  createAgentProfile,
   deleteAgentProfile,
   exportAgentProfile,
   publishAgentProfile,
@@ -37,6 +38,7 @@ import {
   updateAgentProfile,
   type AgentProfilePayload,
 } from '@/api/agents'
+import { getPrompt } from '@/api/prompts'
 import {
   useAgentManageQuery,
   useAgentsMetaQuery,
@@ -389,6 +391,43 @@ watch(
     } else if (!isDirty.value) {
       const latest = list.find((a) => a.id === selectedAgentId.value)
       if (latest) loadAgentIntoDraft(latest)
+    }
+  },
+  { immediate: true },
+)
+
+const importingFromPrompt = ref(false)
+
+watch(
+  () => route.query.from_prompt_id,
+  async (rawPid) => {
+    const pid = typeof rawPid === 'string' ? rawPid.trim() : ''
+    if (!pid || importingFromPrompt.value) return
+    importingFromPrompt.value = true
+    const nextQuery = { ...route.query }
+    delete nextQuery.from_prompt_id
+    void router.replace({ query: nextQuery })
+    try {
+      const p = await getPrompt(pid)
+      const created = await createAgentProfile({
+        name: `${p.name.slice(0, 100)} 智能体`,
+        description: p.description || '',
+        category: p.category || '通用助手',
+        system_prompt: p.system_message || '',
+        model: p.model_config?.model || '',
+        temperature:
+          typeof p.model_config?.temperature === 'number' ? p.model_config.temperature : 0.4,
+        max_tokens: p.model_config?.max_tokens ?? null,
+        kb_ids: [...(p.default_kb_ids ?? [])],
+        prompt_template_id: p.id,
+        status: 'draft',
+      })
+      await handleAgentCreated(created)
+      toast.success(`已基于提示词「${p.name}」创建智能体草稿`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '基于提示词创建智能体失败')
+    } finally {
+      importingFromPrompt.value = false
     }
   },
   { immediate: true },

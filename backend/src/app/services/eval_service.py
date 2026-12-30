@@ -951,7 +951,18 @@ async def _resolve_side_config(
             tpl_text = pv.system_message or tpl_text
             if isinstance(pv.model_cfg, dict) and pv.model_cfg:
                 p_mc = pv.model_cfg
-        merged_vars = p.variable_values if isinstance(p.variable_values, dict) else {}
+        raw_schema = (
+            getattr(pv, "variable_schema", None)
+            if prompt_version is not None
+            else getattr(p, "variable_schema", None)
+        )
+        schema_defaults: dict[str, Any] = {}
+        if isinstance(raw_schema, list):
+            for spec in raw_schema:
+                if isinstance(spec, dict) and spec.get("name") and spec.get("default"):
+                    schema_defaults[str(spec["name"])] = str(spec["default"])
+        base_vals = p.variable_values if isinstance(p.variable_values, dict) else {}
+        merged_vars = {**schema_defaults, **{k: v for k, v in base_vals.items() if v not in (None, "")}}
         rendered = prompt_service.render_template(tpl_text, merged_vars).strip()
         if not system_prompt and rendered:
             system_prompt = rendered
@@ -959,6 +970,13 @@ async def _resolve_side_config(
             model = str(p_mc["model"]).strip()
         if temperature is None and p_mc.get("temperature") is not None:
             temperature = float(p_mc["temperature"])
+        tpl_kbs = (
+            getattr(pv, "default_kb_ids", None)
+            if prompt_version is not None
+            else getattr(p, "default_kb_ids", None)
+        )
+        if not kb_ids and isinstance(tpl_kbs, list) and tpl_kbs:
+            kb_ids = _normalize_str_list(tpl_kbs, limit=20, max_len=64)
 
     elif target_type == "agent" and agent_id:
         ag = (

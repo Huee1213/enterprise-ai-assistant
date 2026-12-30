@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FileText,
   KeyRound,
   Pause,
   Play,
@@ -79,6 +80,7 @@ const traceHasToolsOnly = ref(false)
 const traceSortBy = ref<string>('created_at')
 const traceApiKeyId = ref('')
 const traceAgentId = ref('')
+const tracePromptId = ref('')
 const traceRequestId = ref('')
 const traceUsername = ref('')
 const tracePage = ref(1)
@@ -198,6 +200,11 @@ function syncFromRoute() {
   if (agentVal) {
     activeTab.value = 'traces'
   }
+  const promptVal = typeof route.query.prompt_id === 'string' ? route.query.prompt_id.trim() : ''
+  tracePromptId.value = promptVal
+  if (promptVal) {
+    activeTab.value = 'traces'
+  }
   const reqVal = typeof route.query.request_id === 'string' ? route.query.request_id.trim() : ''
   if (reqVal) {
     traceRequestId.value = reqVal
@@ -240,6 +247,7 @@ watch(
     route.query.tab,
     route.query.api_key_id,
     route.query.agent_id,
+    route.query.prompt_id,
     route.query.request_id,
     route.query.username,
     route.query.model,
@@ -328,6 +336,7 @@ const traceParams = computed(() => ({
   username: traceUsername.value,
   api_key_id: traceApiKeyId.value,
   agent_id: traceAgentId.value || undefined,
+  prompt_id: tracePromptId.value || undefined,
   source: traceSource.value,
   request_id: traceRequestId.value,
   days: traceDays.value > 0 ? traceDays.value : undefined,
@@ -468,6 +477,12 @@ function clearAgentFilter() {
   updateRouteQuery({ agent_id: undefined })
 }
 
+function clearPromptFilter() {
+  tracePromptId.value = ''
+  tracePage.value = 1
+  updateRouteQuery({ prompt_id: undefined })
+}
+
 function clearRequestIdFilter() {
   traceRequestId.value = ''
   auditRequestId.value = ''
@@ -497,6 +512,7 @@ const hasActiveTraceFilter = computed(
     traceSortBy.value !== 'created_at' ||
     Boolean(traceApiKeyId.value) ||
     Boolean(traceAgentId.value) ||
+    Boolean(tracePromptId.value) ||
     Boolean(traceRequestId.value) ||
     Boolean(traceUsername.value),
 )
@@ -518,12 +534,14 @@ function resetTraceFilters() {
   traceSortBy.value = 'created_at'
   traceApiKeyId.value = ''
   traceAgentId.value = ''
+  tracePromptId.value = ''
   traceRequestId.value = ''
   traceUsername.value = ''
   tracePage.value = 1
   updateRouteQuery({
     api_key_id: undefined,
     agent_id: undefined,
+    prompt_id: undefined,
     request_id: undefined,
     username: undefined,
   })
@@ -689,6 +707,7 @@ async function handleExport(fmt: 'csv' | 'jsonl') {
         username: traceUsername.value,
         api_key_id: traceApiKeyId.value,
         agent_id: traceAgentId.value || undefined,
+        prompt_id: tracePromptId.value || undefined,
         source: traceSource.value,
         request_id: traceRequestId.value,
         days: traceDays.value > 0 ? traceDays.value : undefined,
@@ -1109,7 +1128,9 @@ function detailSummary(detail: Record<string, unknown>): string {
 
             <!-- Active Context Pills -->
             <div
-              v-if="traceApiKeyId || traceAgentId || traceRequestId || traceUsername"
+              v-if="
+                traceApiKeyId || traceAgentId || tracePromptId || traceRequestId || traceUsername
+              "
               class="flex flex-wrap items-center gap-1.5"
             >
               <div
@@ -1124,6 +1145,22 @@ function detailSummary(detail: Record<string, unknown>): string {
                   class="size-4 p-0"
                   aria-label="清除智能体筛选"
                   @click="clearAgentFilter"
+                >
+                  <X class="size-3" />
+                </Button>
+              </div>
+              <div
+                v-if="tracePromptId"
+                class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-pill px-2.5 py-1 text-[11px]"
+              >
+                <FileText class="size-3 text-muted-foreground" />
+                <span class="font-mono">Prompt: {{ tracePromptId.slice(0, 8) }}...</span>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  class="size-4 p-0"
+                  aria-label="清除提示词筛选"
+                  @click="clearPromptFilter"
                 >
                   <X class="size-3" />
                 </Button>

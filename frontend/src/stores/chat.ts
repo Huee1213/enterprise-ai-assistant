@@ -683,6 +683,7 @@ export const useChatStore = defineStore('chat', () => {
     title?: string
     folder_id?: string | null
     agent_id?: string | null
+    prompt_id?: string | null
     create_artifact?: boolean
     inheritFolderDefaults?: boolean
   }): Promise<string> {
@@ -693,6 +694,7 @@ export const useChatStore = defineStore('chat', () => {
       title: opts?.title ?? '新对话',
       folder_id: opts?.folder_id ?? null,
       ...(explicitAgentId ? { agent_id: explicitAgentId } : {}),
+      ...(opts?.prompt_id ? { prompt_id: opts.prompt_id } : {}),
       ...(inherit
         ? {}
         : {
@@ -704,7 +706,7 @@ export const useChatStore = defineStore('chat', () => {
     const conv: Conversation = {
       id: created.conversation_id,
       folder_id: created.folder_id ?? null,
-      prompt_id: created.prompt_id ?? null,
+      prompt_id: created.prompt_id ?? opts?.prompt_id ?? null,
       agent_id: created.agent_id ?? explicitAgentId ?? null,
       title: created.title || '新对话',
       messages: [],
@@ -899,6 +901,15 @@ export const useChatStore = defineStore('chat', () => {
     return res.hitl
   }
 
+  async function setConversationPrompt(convId: string, promptId: string | null) {
+    const updated = await updateConversationMeta(convId, { prompt_id: promptId })
+    const target = conversations.value.find((c) => c.id === convId)
+    if (target) {
+      applyServerSummary(target, updated)
+    }
+    return updated
+  }
+
   return {
     conversations,
     activeConversationId,
@@ -920,6 +931,7 @@ export const useChatStore = defineStore('chat', () => {
     regenerateTitle,
     moveConversation,
     switchConversationAgent,
+    setConversationPrompt,
     togglePinConversation,
     archiveConversation,
     unarchiveConversation,

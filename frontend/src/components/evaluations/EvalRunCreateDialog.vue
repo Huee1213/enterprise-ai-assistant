@@ -44,6 +44,9 @@ const props = defineProps<{
   datasets: EvalDataset[]
   initialDatasetId?: string
   initialAgentId?: string
+  initialPromptId?: string
+  initialPromptBaselineVersion?: string
+  initialPromptCandidateVersion?: string
   initialRun?: EvalRunItem | null
 }>()
 
@@ -178,6 +181,29 @@ watch(
       if (ag) {
         sideB.label = `候选 · ${ag.name}`
         runName.value = `${ag.name.slice(0, 18)} 回归评测`
+      }
+    } else if (props.initialPromptId) {
+      const pmt = prompts.value.find((p) => p.id === props.initialPromptId)
+      sideA.target_type = 'prompt'
+      sideA.prompt_id = props.initialPromptId
+      sideA.prompt_version = props.initialPromptBaselineVersion || SENTINEL_LATEST
+      sideB.target_type = 'prompt'
+      sideB.prompt_id = props.initialPromptId
+      sideB.prompt_version = props.initialPromptCandidateVersion || SENTINEL_LATEST
+      if (pmt) {
+        const baseVerLabel =
+          sideA.prompt_version !== SENTINEL_LATEST ? `v${sideA.prompt_version}` : '最新'
+        const candVerLabel =
+          sideB.prompt_version !== SENTINEL_LATEST ? `v${sideB.prompt_version}` : '草稿/最新'
+        sideA.label = `${pmt.name.slice(0, 12)} · ${baseVerLabel}`
+        sideB.label = `${pmt.name.slice(0, 12)} · ${candVerLabel}`
+        runName.value = `${pmt.name.slice(0, 18)} 提示词回归`
+        if (pmt.default_kb_ids?.length) {
+          sideA.kb_ids = [...pmt.default_kb_ids]
+          sideA.retrieval_mode = 'hybrid'
+          sideB.kb_ids = [...pmt.default_kb_ids]
+          sideB.retrieval_mode = 'hybrid'
+        }
       }
     }
     judgeModel.value = ''
