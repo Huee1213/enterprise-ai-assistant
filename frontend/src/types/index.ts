@@ -411,9 +411,53 @@ export interface EmbeddingStreamEvent {
   total?: number
 }
 
+export type McpCategory = 'general' | 'collaboration' | 'devtools' | 'data' | 'search' | 'custom'
+export type McpAuthType = 'none' | 'bearer' | 'api_key' | 'custom_headers'
+
+export interface McpToolAnnotations {
+  title?: string
+  readOnlyHint?: boolean
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  openWorldHint?: boolean
+}
+
 export interface McpToolInfo {
   name: string
   description?: string
+  input_schema?: Record<string, unknown>
+  annotations?: McpToolAnnotations
+}
+
+export interface McpResourceInfo {
+  uri: string
+  name: string
+  description?: string
+  mime_type?: string
+}
+
+export interface McpPromptArgument {
+  name: string
+  description?: string
+  required?: boolean
+}
+
+export interface McpPromptInfo {
+  name: string
+  description?: string
+  arguments?: McpPromptArgument[]
+}
+
+export interface McpServerInfoMeta {
+  name?: string
+  version?: string
+  protocol_version?: string
+  capabilities?: string[]
+}
+
+export interface McpConflictItem {
+  tool_name: string
+  servers: Array<{ id: string; name: string }>
 }
 
 export interface McpServer {
@@ -423,12 +467,27 @@ export interface McpServer {
   transport: 'streamable_http' | 'sse'
   url: string
   headers_masked: Record<string, string>
+  category?: McpCategory
+  auth_type?: McpAuthType
+  tool_prefix?: string
   enabled: boolean
   require_approval: boolean
   timeout_seconds: number
   latency_ms?: number
   hitl_tools?: string[]
+  disabled_tools?: string[]
   cached_tools: McpToolInfo[]
+  cached_resources?: McpResourceInfo[]
+  cached_prompts?: McpPromptInfo[]
+  server_info?: McpServerInfoMeta
+  tags?: string[]
+  effective_tool_count?: number
+  disabled_tool_count?: number
+  resource_count?: number
+  prompt_count?: number
+  bound_agent_count?: number
+  calls_7d?: number
+  conflict_tools?: string[]
   last_status: string
   last_error: string
   last_checked_at?: string | null
@@ -442,11 +501,30 @@ export interface McpServerPayload {
   transport: 'streamable_http' | 'sse'
   url: string
   headers?: Record<string, string>
+  category?: McpCategory
+  auth_type?: McpAuthType
+  tool_prefix?: string
   enabled: boolean
   require_approval: boolean
   timeout_seconds: number
   hitl_tools?: string[]
+  disabled_tools?: string[]
   cached_tools?: McpToolInfo[]
+  cached_resources?: McpResourceInfo[]
+  cached_prompts?: McpPromptInfo[]
+  server_info?: McpServerInfoMeta
+  tags?: string[]
+}
+
+export interface McpDraftTestPayload {
+  server_id?: string | null
+  name?: string
+  transport: 'streamable_http' | 'sse'
+  url: string
+  auth_type?: McpAuthType
+  headers?: Record<string, string>
+  tool_prefix?: string
+  timeout_seconds?: number
 }
 
 export interface McpTestResult {
@@ -454,6 +532,114 @@ export interface McpTestResult {
   error?: string
   latency_ms?: number
   tools: McpToolInfo[]
+  resources?: McpResourceInfo[]
+  prompts?: McpPromptInfo[]
+  server_info?: McpServerInfoMeta
+  server?: McpServer
+}
+
+export interface McpBatchTestItemResult {
+  server_id: string
+  name: string
+  ok: boolean
+  latency_ms: number
+  tool_count: number
+  resource_count: number
+  prompt_count: number
+  error: string
+}
+
+export interface McpBatchTestResponse {
+  total: number
+  succeeded: number
+  failed: number
+  results: McpBatchTestItemResult[]
+}
+
+export interface McpSummaryResponse {
+  total_servers: number
+  enabled_servers: number
+  disabled_servers: number
+  connected_servers: number
+  error_servers: number
+  unknown_servers: number
+  total_tools: number
+  effective_tools: number
+  disabled_tools: number
+  total_resources: number
+  total_prompts: number
+  hitl_protected_tools: number
+  conflict_count: number
+  conflicts: McpConflictItem[]
+  calls_7d: number
+  calls_30d: number
+  errors_30d: number
+  avg_latency_ms: number
+  enable_mcp_tools: boolean
+  hitl_enforced: boolean
+}
+
+export interface McpBoundAgent {
+  id: string
+  name: string
+  status: string
+  is_default: boolean
+}
+
+export interface McpTopToolItem {
+  name: string
+  calls: number
+  errors: number
+  avg_latency_ms: number
+}
+
+export interface McpRecentCallItem {
+  trace_id: string
+  timestamp: string
+  username: string
+  tool_name: string
+  duration_ms: number
+  status: 'ok' | 'error'
+  query_preview: string
+}
+
+export interface McpRecentAuditItem {
+  id: number
+  action: string
+  username: string
+  detail: Record<string, unknown>
+  ip_address: string
+  created_at: string
+}
+
+export interface McpServerDetailResponse {
+  server: McpServer
+  conflicts: McpConflictItem[]
+  bound_agents: McpBoundAgent[]
+  stats: {
+    calls_7d: number
+    calls_30d: number
+    errors_30d: number
+    success_rate: number
+    avg_latency_ms: number
+  }
+  top_tools: McpTopToolItem[]
+  recent_calls: McpRecentCallItem[]
+  recent_audits: McpRecentAuditItem[]
+}
+
+export interface McpToolInvokeResponse {
+  ok: boolean
+  is_error: boolean
+  tool_name: string
+  server_id: string
+  server_name: string
+  duration_ms: number
+  output_text: string
+  content_blocks: Array<Record<string, unknown>>
+  structured_content: unknown
+  truncated: boolean
+  error: string
 }
 
 export interface DailyUsagePoint {
@@ -1124,44 +1310,306 @@ export interface EvalSSEEvent {
 
 export interface UsageDailyPoint {
   date: string
-  full_date: string
+  full_date?: string
   input_tokens: number
   output_tokens: number
+  total_tokens?: number
   cost_usd: number
   ttft_ms: number
-  p95_ms: number
+  p95_ms?: number
   requests: number
+  ok_requests?: number
+  error_requests?: number
+  error_rate?: number
 }
 
 export interface UsageByModelItem {
   name: string
   tokens: number
+  input_tokens?: number
+  output_tokens?: number
   requests: number
+  error_count?: number
+  error_rate?: number
+  avg_ttft_ms?: number
+  p95_ms?: number
   cost_usd: number
+  share_pct?: number
+  pricing_source?: 'custom' | 'builtin' | 'default' | string
+  input_price_per_m?: number
+  output_price_per_m?: number
 }
 
 export interface UsageByUserItem {
+  user_id?: string | null
   username: string
-  display_name?: string
-  department?: string
-  last_active_at?: string
+  display_name: string
+  department: string
+  role?: string
+  is_active?: boolean
+  last_active_at: string
   requests: number
+  input_tokens?: number
+  output_tokens?: number
   total_tokens: number
   avg_latency_ms: number
   cost_usd: number
+  tokens_30d?: number
+  cost_usd_30d?: number
+  monthly_token_quota?: number | null
+  quota_enforce?: boolean
+  quota_percent?: number | null
+  quota_status?: QuotaHealthStatus | string
+}
+
+export type QuotaHealthStatus = 'normal' | 'warning' | 'exceeded' | 'unlimited'
+
+export interface UsageComparison {
+  prev_total_tokens: number
+  prev_total_requests: number
+  prev_total_cost_usd: number
+  prev_avg_ttft_ms: number
+  tokens_delta_pct: number | null
+  requests_delta_pct: number | null
+  cost_delta_pct: number | null
+  ttft_delta_pct: number | null
+}
+
+export interface UsageByModeItem {
+  mode: string
+  label: string
+  tokens: number
+  requests: number
+  cost_usd: number
+  share_pct: number
+  error_rate: number
+}
+
+export interface UsageBySourceItem {
+  source: 'web' | 'api_key' | string
+  label: string
+  tokens: number
+  requests: number
+  cost_usd: number
+  share_pct: number
+}
+
+export interface UsageByDepartmentItem {
+  department: string
+  member_count: number
+  active_members: number
+  tokens: number
+  requests: number
+  cost_usd: number
+  share_pct: number
+  avg_tokens_per_member: number
+  monthly_token_quota: number | null
+  monthly_budget_usd: number | null
+  quota_enforce: boolean
+  alert_threshold: number
+  quota_percent: number | null
+  budget_percent: number | null
+  quota_status: QuotaHealthStatus | string
+}
+
+export interface UsageByApiKeyItem {
+  api_key_id: string
+  name: string
+  key_prefix: string
+  owner_type: 'workspace' | 'personal' | string
+  status: string
+  tokens: number
+  requests: number
+  cost_usd: number
+  tokens_30d: number
+  monthly_token_quota: number | null
+  quota_percent: number | null
+  quota_status: QuotaHealthStatus | string
+}
+
+export interface UsageFiltersMeta {
+  models: string[]
+  modes: Array<{ key: string; label: string }>
+  departments: string[]
+}
+
+export interface UsageAnalyticsParams {
+  days?: number
+  start_date?: string
+  end_date?: string
+  model?: string
+  mode?: string
+  source?: '' | 'web' | 'api_key' | string
+  department?: string
+  username?: string
 }
 
 export interface UsageStatsResponse {
   days: number
+  start_date?: string
+  end_date?: string
   total_tokens: number
   total_input_tokens: number
   total_output_tokens: number
   total_requests: number
+  ok_requests?: number
+  error_requests?: number
+  interrupted_requests?: number
+  success_rate?: number
   avg_ttft_ms: number
+  p95_latency_ms?: number
   total_cost_usd: number
+  avg_cost_per_request_usd?: number
+  comparison?: UsageComparison
   daily: UsageDailyPoint[]
   by_model: UsageByModelItem[]
+  by_mode?: UsageByModeItem[]
+  by_source?: UsageBySourceItem[]
+  by_department?: UsageByDepartmentItem[]
   by_user: UsageByUserItem[]
+  by_api_key?: UsageByApiKeyItem[]
+  filters_meta?: UsageFiltersMeta
+}
+
+export interface WorkspaceQuotaState {
+  id: string
+  name: string
+  slug: string
+  used_tokens_30d: number
+  monthly_token_quota: number
+  token_percent: number
+  used_cost_usd_30d: number
+  monthly_budget_usd: number | null
+  budget_percent: number | null
+  quota_enforce: boolean
+  alert_threshold: number
+  status: QuotaHealthStatus | string
+}
+
+export interface QuotaForecast {
+  basis_days: number
+  avg_daily_tokens: number
+  avg_daily_cost_usd: number
+  projected_30d_tokens: number
+  projected_30d_cost_usd: number
+  days_to_token_exhaustion: number | null
+  days_to_budget_exhaustion: number | null
+}
+
+export interface DepartmentQuotaItem {
+  id: string | null
+  department: string
+  member_count: number
+  requests_30d: number
+  used_tokens_30d: number
+  used_cost_usd_30d: number
+  monthly_token_quota: number | null
+  monthly_budget_usd: number | null
+  quota_enforce: boolean
+  alert_threshold: number
+  note: string
+  updated_by: string
+  updated_at: string
+  token_percent: number | null
+  budget_percent: number | null
+  token_ratio: number | null
+  budget_ratio: number | null
+  status: QuotaHealthStatus | string
+  has_policy: boolean
+}
+
+export interface MemberQuotaItem {
+  id: string
+  username: string
+  display_name: string
+  department: string
+  role: string
+  is_active: boolean
+  requests_30d: number
+  used_tokens_30d: number
+  used_cost_usd_30d: number
+  monthly_token_quota: number | null
+  quota_enforce: boolean
+  percent: number | null
+  status: QuotaHealthStatus | string
+}
+
+export interface ApiKeyQuotaItem {
+  id: string
+  name: string
+  key_prefix: string
+  owner_type: 'workspace' | 'personal' | string
+  status: string
+  rate_limit_rpm: number
+  requests_30d: number
+  used_tokens_30d: number
+  used_cost_usd_30d: number
+  monthly_token_quota: number | null
+  percent: number | null
+  quota_status: QuotaHealthStatus | string
+}
+
+export interface QuotaGovernanceResponse {
+  workspace: WorkspaceQuotaState
+  forecast: QuotaForecast
+  summary: {
+    warning_count: number
+    exceeded_count: number
+    enforced_count: number
+    configured_departments: number
+    configured_members: number
+    configured_api_keys: number
+  }
+  departments: DepartmentQuotaItem[]
+  members: MemberQuotaItem[]
+  api_keys: ApiKeyQuotaItem[]
+}
+
+export interface ModelPricingItem {
+  key: string
+  rule_id: string | null
+  model_pattern: string
+  display_name: string
+  provider: string
+  input_price_per_m: number
+  output_price_per_m: number
+  enabled: boolean
+  source: 'custom' | 'builtin' | 'default' | string
+  is_override: boolean
+  matched_pattern?: string
+  observed_only?: boolean
+  updated_by: string
+  updated_at: string
+  tokens_30d: number
+  requests_30d: number
+  cost_usd_30d: number
+}
+
+export interface ModelPricingResponse {
+  fallback: {
+    input_price_per_m: number
+    output_price_per_m: number
+  }
+  custom_count: number
+  builtin_count: number
+  items: ModelPricingItem[]
+}
+
+export interface CostRecalculatePayload {
+  days?: number | null
+  model?: string
+  dry_run?: boolean
+}
+
+export interface CostRecalculateResponse {
+  matched_rows: number
+  updated_rows: number
+  previous_cost_usd: number
+  new_cost_usd: number
+  delta_cost_usd: number
+  dry_run: boolean
+  days: number | null
+  model: string
 }
 
 export interface TraceSpan {
@@ -1325,6 +1773,9 @@ export interface WorkspaceItem {
   name: string
   slug: string
   monthly_token_quota: number
+  quota_enforce?: boolean
+  monthly_budget_usd?: number | null
+  quota_alert_threshold?: number
   sso_conflict_enabled: boolean
   fernet_mask_enabled: boolean
   hitl_enforced: boolean
@@ -1337,6 +1788,11 @@ export interface WorkspaceQuota {
   used_tokens_30d: number
   monthly_token_quota: number
   percent: number
+  used_cost_usd_30d?: number
+  monthly_budget_usd?: number | null
+  budget_percent?: number | null
+  quota_enforce?: boolean
+  alert_threshold?: number
 }
 
 export interface PersonalQuota {
@@ -1344,6 +1800,7 @@ export interface PersonalQuota {
   monthly_token_quota: number | null
   quota_enforce: boolean
   percent: number | null
+  alert_threshold?: number
 }
 
 export interface WorkspacesPayload {

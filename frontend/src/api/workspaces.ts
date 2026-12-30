@@ -10,6 +10,9 @@ export async function createWorkspace(payload: {
   name: string
   slug?: string
   monthly_token_quota?: number
+  quota_enforce?: boolean
+  monthly_budget_usd?: number | null
+  quota_alert_threshold?: number
   sso_conflict_enabled?: boolean
   hitl_enforced?: boolean
 }): Promise<WorkspaceItem> {
@@ -35,11 +38,14 @@ export async function updateWorkspaceSettings(
       | 'name'
       | 'is_default'
       | 'monthly_token_quota'
+      | 'quota_enforce'
+      | 'monthly_budget_usd'
+      | 'quota_alert_threshold'
       | 'sso_conflict_enabled'
       | 'fernet_mask_enabled'
       | 'hitl_enforced'
     >
-  >,
+  > & { clear_monthly_budget_usd?: boolean },
 ): Promise<WorkspaceItem> {
   const { data } = await apiClient.put<WorkspaceItem>(
     `/workspaces/${workspaceId}/settings`,

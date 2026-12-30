@@ -113,6 +113,12 @@ def get_env_defaults() -> dict[str, Any]:
 def invalidate_local_cache() -> None:
     global _cache
     _cache = None
+    try:
+        from app.services import usage_quota_service
+
+        usage_quota_service.invalidate_pricing_cache()
+    except Exception:
+        pass
 
 
 async def on_remote_invalidate() -> None:
@@ -123,6 +129,10 @@ async def on_remote_invalidate() -> None:
 async def _broadcast_invalidation() -> None:
     invalidate_local_cache()
     await redis_manager.publish_json(CONFIG_INVALIDATED_CHANNEL, {"event": "invalidate"})
+
+
+async def broadcast_config_invalidation() -> None:
+    await _broadcast_invalidation()
 
 
 def _mask_config(cfg: dict[str, Any]) -> dict[str, Any]:

@@ -339,12 +339,20 @@ class McpServerCreate(BaseModel):
     transport: str = "streamable_http"  # streamable_http | sse
     url: str = Field(..., min_length=1, max_length=500)
     headers: dict[str, str] = Field(default_factory=dict)
+    category: str = "general"
+    auth_type: str = "none"
+    tool_prefix: str = Field(default="", max_length=40)
     enabled: bool = True
     require_approval: bool = False
     timeout_seconds: int = Field(default=30, ge=5, le=180)
     latency_ms: int = Field(default=0, ge=0, le=60000)
     hitl_tools: list[str] = Field(default_factory=list)
+    disabled_tools: list[str] = Field(default_factory=list)
     cached_tools: list[dict[str, Any]] = Field(default_factory=list)
+    cached_resources: list[dict[str, Any]] = Field(default_factory=list)
+    cached_prompts: list[dict[str, Any]] = Field(default_factory=list)
+    server_info: dict[str, Any] = Field(default_factory=dict)
+    tags: list[str] = Field(default_factory=list)
 
 
 class McpServerUpdate(BaseModel):
@@ -353,12 +361,39 @@ class McpServerUpdate(BaseModel):
     transport: str | None = None
     url: str | None = Field(default=None, min_length=1, max_length=500)
     headers: dict[str, str] | None = None
+    category: str | None = None
+    auth_type: str | None = None
+    tool_prefix: str | None = Field(default=None, max_length=40)
     enabled: bool | None = None
     require_approval: bool | None = None
     timeout_seconds: int | None = Field(default=None, ge=5, le=180)
     latency_ms: int | None = Field(default=None, ge=0, le=60000)
     hitl_tools: list[str] | None = None
+    disabled_tools: list[str] | None = None
     cached_tools: list[dict[str, Any]] | None = None
+    cached_resources: list[dict[str, Any]] | None = None
+    cached_prompts: list[dict[str, Any]] | None = None
+    server_info: dict[str, Any] | None = None
+    tags: list[str] | None = None
+
+
+class McpDraftTestRequest(BaseModel):
+    server_id: str | None = None
+    name: str = "draft-probe"
+    transport: str = "streamable_http"
+    url: str = Field(..., min_length=1, max_length=500)
+    auth_type: str = "none"
+    headers: dict[str, str] = Field(default_factory=dict)
+    tool_prefix: str = Field(default="", max_length=40)
+    timeout_seconds: int = Field(default=30, ge=5, le=180)
+
+
+class McpBatchTestRequest(BaseModel):
+    enabled_only: bool = False
+
+
+class McpToolInvokeRequest(BaseModel):
+    arguments: dict[str, Any] = Field(default_factory=dict)
 
 
 class McpServerOut(BaseModel):
@@ -368,12 +403,27 @@ class McpServerOut(BaseModel):
     transport: str
     url: str
     headers_masked: dict[str, str] = Field(default_factory=dict)
+    category: str = "general"
+    auth_type: str = "none"
+    tool_prefix: str = ""
     enabled: bool
     require_approval: bool
     timeout_seconds: int
     latency_ms: int = 0
     hitl_tools: list[str] = Field(default_factory=list)
+    disabled_tools: list[str] = Field(default_factory=list)
     cached_tools: list[dict[str, Any]] = Field(default_factory=list)
+    cached_resources: list[dict[str, Any]] = Field(default_factory=list)
+    cached_prompts: list[dict[str, Any]] = Field(default_factory=list)
+    server_info: dict[str, Any] = Field(default_factory=dict)
+    tags: list[str] = Field(default_factory=list)
+    effective_tool_count: int = 0
+    disabled_tool_count: int = 0
+    resource_count: int = 0
+    prompt_count: int = 0
+    bound_agent_count: int = 0
+    calls_7d: int = 0
+    conflict_tools: list[str] = Field(default_factory=list)
     last_status: str
     last_error: str = ""
     last_checked_at: str | None = None
@@ -549,6 +599,9 @@ class WorkspaceCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     slug: str | None = Field(default=None, max_length=80)
     monthly_token_quota: int = Field(default=68_000_000, ge=100_000, le=1_000_000_000)
+    quota_enforce: bool = False
+    monthly_budget_usd: float | None = Field(default=None, ge=1.0, le=1_000_000.0)
+    quota_alert_threshold: int = Field(default=80, ge=50, le=99)
     sso_conflict_enabled: bool = True
     hitl_enforced: bool = True
 
@@ -557,9 +610,51 @@ class WorkspaceSettingsUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     is_default: bool | None = None
     monthly_token_quota: int | None = Field(default=None, ge=100_000, le=1_000_000_000)
+    quota_enforce: bool | None = None
+    monthly_budget_usd: float | None = Field(default=None, ge=1.0, le=1_000_000.0)
+    clear_monthly_budget_usd: bool = False
+    quota_alert_threshold: int | None = Field(default=None, ge=50, le=99)
     sso_conflict_enabled: bool | None = None
     fernet_mask_enabled: bool | None = None
     hitl_enforced: bool | None = None
+
+
+# ── Usage, Quotas & Model Pricing ─────────────────────────────────────────
+
+
+class WorkspaceQuotaUpdateRequest(BaseModel):
+    workspace_id: str | None = None
+    monthly_token_quota: int | None = Field(default=None, ge=100_000, le=1_000_000_000)
+    monthly_budget_usd: float | None = Field(default=None, ge=1.0, le=1_000_000.0)
+    clear_monthly_budget_usd: bool = False
+    quota_enforce: bool | None = None
+    quota_alert_threshold: int | None = Field(default=None, ge=50, le=99)
+
+
+class DepartmentQuotaUpsertRequest(BaseModel):
+    department: str = Field(..., min_length=1, max_length=100)
+    monthly_token_quota: int | None = Field(default=None, ge=1_000, le=1_000_000_000)
+    clear_monthly_token_quota: bool = False
+    monthly_budget_usd: float | None = Field(default=None, ge=1.0, le=1_000_000.0)
+    clear_monthly_budget_usd: bool = False
+    quota_enforce: bool = False
+    alert_threshold: int = Field(default=80, ge=50, le=99)
+    note: str = Field(default="", max_length=240)
+
+
+class ModelPricingUpsertRequest(BaseModel):
+    model_pattern: str = Field(..., min_length=1, max_length=120)
+    display_name: str = Field(default="", max_length=120)
+    provider: str = Field(default="", max_length=40)
+    input_price_per_m: float = Field(default=0.0, ge=0.0, le=10_000.0)
+    output_price_per_m: float = Field(default=0.0, ge=0.0, le=10_000.0)
+    enabled: bool = True
+
+
+class CostRecalculateRequest(BaseModel):
+    days: int | None = Field(default=30, ge=1, le=3650)
+    model: str = Field(default="", max_length=120)
+    dry_run: bool = False
 
 
 # ── API Keys & Evaluations ────────────────────────────────────────────────

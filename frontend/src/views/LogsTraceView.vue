@@ -207,10 +207,39 @@ function syncFromRoute() {
     traceUsername.value = ''
     auditUsername.value = ''
   }
+  const modelVal = typeof route.query.model === 'string' ? route.query.model.trim() : ''
+  traceModel.value = modelVal || ALL_VALUE
+  const modeVal = typeof route.query.mode === 'string' ? route.query.mode.trim() : ''
+  traceMode.value = modeVal || ALL_VALUE
+  const sourceVal = typeof route.query.source === 'string' ? route.query.source.trim() : ''
+  if (sourceVal === 'web' || sourceVal === 'api_key') {
+    traceSource.value = sourceVal
+  } else if (!keyVal) {
+    traceSource.value = ''
+  }
+  const statusVal = typeof route.query.status === 'string' ? route.query.status.trim() : ''
+  traceStatus.value =
+    statusVal === 'ok' || statusVal === 'error' || statusVal === 'interrupted'
+      ? statusVal
+      : ALL_VALUE
+  const daysVal = typeof route.query.days === 'string' ? Number(route.query.days) : NaN
+  if (Number.isInteger(daysVal) && daysVal > 0 && daysVal <= 90) {
+    traceDays.value = daysVal
+  }
 }
 
 watch(
-  () => [route.query.tab, route.query.api_key_id, route.query.request_id, route.query.username],
+  () => [
+    route.query.tab,
+    route.query.api_key_id,
+    route.query.request_id,
+    route.query.username,
+    route.query.model,
+    route.query.mode,
+    route.query.source,
+    route.query.status,
+    route.query.days,
+  ],
   () => {
     syncFromRoute()
   },

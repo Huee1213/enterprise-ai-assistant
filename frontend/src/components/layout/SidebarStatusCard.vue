@@ -236,13 +236,40 @@ const wsQuota = computed(() => {
   const used = q?.used_tokens_30d ?? 0
   const limit = Math.max(1, q?.monthly_token_quota ?? 68_000_000)
   const percent = q?.percent ?? Math.min(100, Math.round((used / limit) * 100))
-  const exceeded = used >= limit || percent >= 100
-  const warning = !exceeded && percent >= 80
-  return { used, limit, percent, exceeded, warning }
+  const threshold = Math.max(50, Math.min(99, q?.alert_threshold ?? 80))
+  const usedCost = q?.used_cost_usd_30d ?? 0
+  const budgetLimit = q?.monthly_budget_usd ?? null
+  const budgetPercent =
+    q?.budget_percent !== undefined
+      ? q.budget_percent
+      : budgetLimit != null
+        ? Math.min(100, Math.round((usedCost / Math.max(0.0001, budgetLimit)) * 100))
+        : null
+  const enforce = Boolean(q?.quota_enforce)
+  const exceeded =
+    used >= limit ||
+    percent >= 100 ||
+    (budgetLimit != null && (usedCost >= budgetLimit || (budgetPercent ?? 0) >= 100))
+  const warning =
+    !exceeded &&
+    (percent >= threshold || (budgetLimit != null && (budgetPercent ?? 0) >= threshold))
+  return {
+    used,
+    limit,
+    percent,
+    threshold,
+    usedCost,
+    budgetLimit,
+    budgetPercent,
+    enforce,
+    exceeded,
+    warning,
+  }
 })
 
 const personalQuota = computed(() => {
   const pq = props.workspacesPayload?.personal_quota
+  const threshold = wsQuota.value.threshold
   const used = pq?.used_tokens_30d ?? auth.user?.tokens_30d ?? 0
   const limit =
     pq?.monthly_token_quota !== undefined
@@ -256,7 +283,7 @@ const personalQuota = computed(() => {
         ? Math.min(100, Math.round((used / Math.max(1, limit)) * 100))
         : null
   const exceeded = limit !== null && (used >= limit || (percent ?? 0) >= 100)
-  const warning = limit !== null && !exceeded && (percent ?? 0) >= 80
+  const warning = limit !== null && !exceeded && (percent ?? 0) >= threshold
   return { used, limit, enforce, percent, exceeded, warning }
 })
 
@@ -281,7 +308,8 @@ const primaryQuota = computed(() => {
       subline: `已用 ${formatCompactNumber(wsQuota.value.used)} / ${formatCompactNumber(wsQuota.value.limit)}`,
       exceeded: wsQuota.value.exceeded,
       warning: wsQuota.value.warning,
-      badge: '',
+      badge:
+        wsQuota.value.enforce && (wsQuota.value.warning || wsQuota.value.exceeded) ? '硬限流' : '',
     }
   }
   if (personalQuota.value.limit !== null) {
@@ -528,8 +556,14 @@ watch(popoverOpen, (isOpen) => {
       <div class="space-y-3 border-b border-border px-4 py-3">
         <div class="space-y-1.5">
           <div class="flex items-center justify-between gap-2 text-[11px]">
-            <span class="min-w-0 truncate font-medium text-foreground">
-              空间配额 · {{ activeWorkspaceName }}
+            <span class="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+              <span class="truncate">空间配额 · {{ activeWorkspaceName }}</span>
+              <span
+                v-if="wsQuota.enforce"
+                class="shrink-0 rounded-full bg-surface-pill px-1.5 py-0 text-[9.5px] font-normal text-muted-foreground"
+              >
+                硬限流
+              </span>
             </span>
             <span
               class="shrink-0 font-mono tabular-nums"
@@ -543,6 +577,37 @@ watch(popoverOpen, (isOpen) => {
           <Progress
             :model-value="wsQuota.percent"
             :indicator-class="quotaIndicatorClass(wsQuota.exceeded, wsQuota.warning)"
+            class="h-1.5"
+          />
+        </div>
+
+        <div v-if="wsQuota.budgetLimit != null" class="space-y-1.5">
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <span class="font-medium text-foreground">月度费用预算</span>
+            <span
+              class="shrink-0 font-mono tabular-nums"
+              :class="
+                quotaTextClass(
+                  wsQuota.usedCost >= wsQuota.budgetLimit,
+                  wsQuota.usedCost < wsQuota.budgetLimit &&
+                    (wsQuota.budgetPercent ?? 0) >= wsQuota.threshold,
+                )
+              "
+            >
+              ${{ wsQuota.usedCost.toFixed(2) }} / ${{ wsQuota.budgetLimit.toFixed(2) }} ({{
+                wsQuota.budgetPercent ?? 0
+              }}%)
+            </span>
+          </div>
+          <Progress
+            :model-value="wsQuota.budgetPercent ?? 0"
+            :indicator-class="
+              quotaIndicatorClass(
+                wsQuota.usedCost >= wsQuota.budgetLimit,
+                wsQuota.usedCost < wsQuota.budgetLimit &&
+                  (wsQuota.budgetPercent ?? 0) >= wsQuota.threshold,
+              )
+            "
             class="h-1.5"
           />
         </div>

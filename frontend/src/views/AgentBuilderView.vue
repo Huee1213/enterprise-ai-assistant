@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
-import { Bot, Plus, Save, ShieldCheck, Trash2 } from '@lucide/vue'
+import { Bot, ExternalLink, Plug, Plus, Save, ShieldCheck, Trash2 } from '@lucide/vue'
 import { createAgentProfile, deleteAgentProfile, updateAgentProfile } from '@/api/agents'
 import { useAgentProfilesQuery, useInvalidateAgentProfiles } from '@/queries/agents'
 import { useHealthQuery } from '@/queries/health'
@@ -9,6 +10,7 @@ import { useMcpServersQuery } from '@/queries/mcp'
 import { useAuthStore } from '@/stores/auth'
 import type { AgentProfile } from '@/types'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import { effectiveToolName } from '@/components/mcp/mcpMeta'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Slider } from '@/components/ui/slider'
@@ -16,11 +18,15 @@ import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 
+const router = useRouter()
 const auth = useAuthStore()
 const healthQuery = useHealthQuery({ poll: false })
 const agentsQuery = useAgentProfilesQuery(true)
 const invalidateAgents = useInvalidateAgentProfiles()
-const mcpQuery = useMcpServersQuery(computed(() => auth.hasPermission('mcp.manage')))
+const canManageMcp = computed(() => auth.hasPermission('mcp.manage'))
+const mcpQuery = useMcpServersQuery(
+  computed(() => auth.hasPermission('mcp.manage') || auth.hasPermission('agent.config')),
+)
 
 const selectedId = ref('')
 const draft = ref<AgentProfile | null>(null)
@@ -56,19 +62,31 @@ watch(
   { immediate: true },
 )
 
+const mcpServers = computed(() => mcpQuery.data.value ?? [])
+
 const availableTools = computed(() => {
   const base = [
-    { id: 'kb_hybrid_search', label: '知识库混合检索 (pgvector + BM25)' },
-    { id: 'searxng_web_search', label: 'SearXNG 联网元搜索' },
+    { id: 'kb_hybrid_search', label: '知识库混合检索 (pgvector + BM25)', serverName: '内置工具' },
+    { id: 'searxng_web_search', label: 'SearXNG 联网元搜索', serverName: '内置工具' },
   ]
   const seen = new Set(base.map((t) => t.id))
-  for (const srv of mcpQuery.data.value ?? []) {
+  const selectedMcpIds = draft.value?.mcp_ids ?? []
+  const allowedServers =
+    selectedMcpIds.length > 0
+      ? mcpServers.value.filter((s) => s.enabled && selectedMcpIds.includes(s.id))
+      : mcpServers.value.filter((s) => s.enabled)
+
+  for (const srv of allowedServers) {
+    const disabledSet = new Set(srv.disabled_tools ?? [])
     for (const tool of srv.cached_tools ?? []) {
-      if (!seen.has(tool.name)) {
-        seen.add(tool.name)
+      if (disabledSet.has(tool.name)) continue
+      const effId = effectiveToolName(tool.name, srv.tool_prefix)
+      if (!seen.has(effId)) {
+        seen.add(effId)
         base.push({
-          id: tool.name,
+          id: effId,
           label: tool.description || `${srv.name} · ${tool.name}`,
+          serverName: srv.name,
         })
       }
     }
@@ -76,7 +94,7 @@ const availableTools = computed(() => {
   for (const t of draft.value?.tools ?? []) {
     if (!seen.has(t)) {
       seen.add(t)
-      base.push({ id: t, label: t })
+      base.push({ id: t, label: t, serverName: '历史引用' })
     }
   }
   return base
@@ -136,6 +154,19 @@ function toggleHitl(toolId: string) {
   draft.value.hitl_tools = list
 }
 
+function toggleMcpConnector(serverId: string) {
+  if (!draft.value) return
+  const list = [...(draft.value.mcp_ids ?? [])]
+  const idx = list.indexOf(serverId)
+  if (idx >= 0) list.splice(idx, 1)
+  else list.push(serverId)
+  draft.value.mcp_ids = list
+}
+
+function goToMcpPage() {
+  router.push('/mcp')
+}
+
 async function addAgent() {
   if (creating.value) return
   creating.value = true
@@ -152,6 +183,7 @@ async function addAgent() {
       rerank_model: 'bge-reranker-v2-m3',
       tools: ['kb_hybrid_search'],
       hitl_tools: [],
+      mcp_ids: [],
       visibility: '部门内部',
       status: 'draft',
     })
@@ -180,6 +212,7 @@ async function saveAgent() {
       vector_weight: draft.value.vector_weight,
       use_rerank: draft.value.use_rerank,
       rerank_model: draft.value.rerank_model,
+      mcp_ids: draft.value.mcp_ids ?? [],
       tools: draft.value.tools,
       hitl_tools: draft.value.hitl_tools,
       require_hitl: (draft.value.hitl_tools?.length ?? 0) > 0,
@@ -406,34 +439,114 @@ async function confirmDelete() {
                 </div>
               </TabsContent>
 
-              <TabsContent value="tools" class="mt-5 space-y-2.5">
-                <div
-                  v-for="tool in availableTools"
-                  :key="tool.id"
-                  class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border px-4 py-3 transition-colors duration-150 hover:bg-surface-subtle"
-                >
-                  <div class="min-w-0">
-                    <p class="truncate text-xs font-medium">{{ tool.label }}</p>
-                    <p class="truncate font-mono text-[10.5px] text-muted-foreground">
-                      {{ tool.id }}
-                    </p>
+              <TabsContent value="tools" class="mt-5 space-y-5">
+                <div class="space-y-2.5">
+                  <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p class="flex items-center gap-1.5 text-xs font-semibold">
+                        <Plug class="size-3.5" />
+                        绑定 MCP 连接器
+                      </p>
+                      <p class="mt-0.5 text-[11px] text-muted-foreground">
+                        不勾选任何连接器时默认可使用全部已启用的 MCP
+                        服务；勾选后仅暴露所选连接器中的有效工具。
+                      </p>
+                    </div>
+                    <Button
+                      v-if="canManageMcp"
+                      variant="ghost"
+                      size="xs"
+                      class="h-6 gap-1 text-[11px]"
+                      @click="goToMcpPage"
+                    >
+                      管理连接器
+                      <ExternalLink class="size-3" />
+                    </Button>
                   </div>
-                  <div class="flex shrink-0 items-center gap-4">
-                    <label class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                      <ShieldCheck class="size-3.5" />
-                      人工审批
-                      <Switch
-                        :model-value="(draft.hitl_tools ?? []).includes(tool.id)"
-                        @update:model-value="toggleHitl(tool.id)"
-                      />
-                    </label>
-                    <label class="flex items-center gap-1.5 text-[11px]">
-                      启用
-                      <Switch
-                        :model-value="(draft.tools ?? []).includes(tool.id)"
-                        @update:model-value="toggleTool(tool.id)"
-                      />
-                    </label>
+
+                  <div v-if="mcpServers.length" class="grid gap-2 sm:grid-cols-2">
+                    <button
+                      v-for="srv in mcpServers"
+                      :key="srv.id"
+                      type="button"
+                      class="flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-colors"
+                      :class="
+                        (draft.mcp_ids ?? []).includes(srv.id)
+                          ? 'border-foreground bg-surface-subtle'
+                          : 'border-border bg-card hover:bg-surface-subtle'
+                      "
+                      @click="toggleMcpConnector(srv.id)"
+                    >
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-1.5">
+                          <span class="truncate text-xs font-medium">{{ srv.name }}</span>
+                          <span
+                            v-if="!srv.enabled"
+                            class="rounded bg-surface-pill px-1 py-0.5 text-[9.5px] text-muted-foreground"
+                          >
+                            已停用
+                          </span>
+                          <span
+                            v-if="srv.tool_prefix"
+                            class="rounded bg-surface-pill px-1 py-0.5 font-mono text-[9.5px] text-muted-foreground"
+                          >
+                            {{ srv.tool_prefix }}__
+                          </span>
+                        </div>
+                        <p class="mt-0.5 text-[10.5px] text-muted-foreground tabular-nums">
+                          {{ srv.effective_tool_count ?? srv.cached_tools?.length ?? 0 }} 个有效工具
+                        </p>
+                      </div>
+                      <span
+                        class="shrink-0 rounded-full border px-2 py-0.5 text-[10px]"
+                        :class="
+                          (draft.mcp_ids ?? []).includes(srv.id)
+                            ? 'border-foreground bg-foreground text-background'
+                            : 'border-border text-muted-foreground'
+                        "
+                      >
+                        {{ (draft.mcp_ids ?? []).includes(srv.id) ? '已绑定' : '绑定' }}
+                      </span>
+                    </button>
+                  </div>
+                  <p
+                    v-else
+                    class="rounded-xl border border-dashed border-border/70 py-4 text-center text-[11px] text-muted-foreground"
+                  >
+                    暂无可用 MCP 连接器
+                  </p>
+                </div>
+
+                <div class="space-y-2.5">
+                  <p class="text-xs font-semibold">工具清单与单工具审批</p>
+                  <div
+                    v-for="tool in availableTools"
+                    :key="tool.id"
+                    class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border px-4 py-3 transition-colors duration-150 hover:bg-surface-subtle"
+                  >
+                    <div class="min-w-0">
+                      <p class="truncate text-xs font-medium">{{ tool.label }}</p>
+                      <p class="truncate font-mono text-[10.5px] text-muted-foreground">
+                        {{ tool.id }} · {{ tool.serverName }}
+                      </p>
+                    </div>
+                    <div class="flex shrink-0 items-center gap-4">
+                      <label class="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <ShieldCheck class="size-3.5" />
+                        人工审批
+                        <Switch
+                          :model-value="(draft.hitl_tools ?? []).includes(tool.id)"
+                          @update:model-value="toggleHitl(tool.id)"
+                        />
+                      </label>
+                      <label class="flex items-center gap-1.5 text-[11px]">
+                        启用
+                        <Switch
+                          :model-value="(draft.tools ?? []).includes(tool.id)"
+                          @update:model-value="toggleTool(tool.id)"
+                        />
+                      </label>
+                    </div>
                   </div>
                 </div>
               </TabsContent>

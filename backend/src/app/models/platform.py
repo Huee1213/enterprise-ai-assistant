@@ -21,6 +21,9 @@ class Workspace(Base):
     name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
     slug: Mapped[str] = mapped_column(String(80), unique=True, nullable=False)
     monthly_token_quota: Mapped[int] = mapped_column(Integer, default=68_000_000, nullable=False)
+    quota_enforce: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    monthly_budget_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    quota_alert_threshold: Mapped[int] = mapped_column(Integer, default=80, nullable=False)
     sso_conflict_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     fernet_mask_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     hitl_enforced: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -239,3 +242,41 @@ class EvalRun(Base):
         DateTime(timezone=True), default=_utcnow, server_default=func.now(), index=True
     )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DepartmentQuota(Base):
+    __tablename__ = "department_quotas"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    department: Mapped[str] = mapped_column(String(100), unique=True, nullable=False, index=True)
+    monthly_token_quota: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    monthly_budget_usd: Mapped[float | None] = mapped_column(Float, nullable=True)
+    quota_enforce: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    alert_threshold: Mapped[int] = mapped_column(Integer, default=80, nullable=False)
+    note: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, server_default=func.now()
+    )
+
+
+class ModelPricingRule(Base):
+    __tablename__ = "model_pricing_rules"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    model_pattern: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+    display_name: Mapped[str] = mapped_column(String(120), default="", nullable=False)
+    provider: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    input_price_per_m: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    output_price_per_m: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    updated_by: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, server_default=func.now()
+    )

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import {
   Building2,
@@ -44,6 +45,12 @@ const emit = defineEmits<{
   refresh: []
 }>()
 
+const router = useRouter()
+
+function goToUsageQuotas() {
+  void router.push({ path: '/usage', query: { tab: 'quotas' } })
+}
+
 const QUOTA_PRESETS = [
   { label: '10M', value: 10_000_000 },
   { label: '50M', value: 50_000_000 },
@@ -55,6 +62,9 @@ const QUOTA_PRESETS = [
 const selectedId = ref('')
 const draftName = ref('')
 const draftQuota = ref('68000000')
+const draftBudgetUsd = ref('')
+const draftAlertThreshold = ref('80')
+const draftQuotaEnforce = ref(false)
 const draftSso = ref(true)
 const draftHitl = ref(true)
 const saving = ref(false)
@@ -88,6 +98,9 @@ function syncDraftFrom(ws: WorkspaceItem | null) {
   if (!ws) return
   draftName.value = ws.name
   draftQuota.value = String(ws.monthly_token_quota)
+  draftBudgetUsd.value = ws.monthly_budget_usd != null ? String(ws.monthly_budget_usd) : ''
+  draftAlertThreshold.value = String(ws.quota_alert_threshold ?? 80)
+  draftQuotaEnforce.value = Boolean(ws.quota_enforce)
   draftSso.value = ws.sso_conflict_enabled
   draftHitl.value = ws.hitl_enforced
 }
@@ -115,6 +128,12 @@ const parsedDraftQuota = computed(() => {
   return Math.max(0, Math.floor(num))
 })
 
+const parsedDraftThreshold = computed(() => {
+  const n = Math.floor(Number(draftAlertThreshold.value))
+  if (!Number.isFinite(n)) return 80
+  return Math.max(50, Math.min(99, n))
+})
+
 const quotaPercent = computed(() => {
   const limit = Math.max(
     1,
@@ -125,16 +144,20 @@ const quotaPercent = computed(() => {
 
 const quotaBarTone = computed(() => {
   if (quotaPercent.value >= 100) return 'text-destructive'
-  if (quotaPercent.value >= 80) return 'text-amber-600 dark:text-amber-400'
+  if (quotaPercent.value >= parsedDraftThreshold.value) return 'text-amber-600 dark:text-amber-400'
   return 'text-foreground'
 })
 
 const isDirty = computed(() => {
   const ws = selectedWorkspace.value
   if (!ws) return false
+  const wsBudgetStr = ws.monthly_budget_usd != null ? String(ws.monthly_budget_usd) : ''
   return (
     draftName.value.trim() !== ws.name ||
     parsedDraftQuota.value !== ws.monthly_token_quota ||
+    draftBudgetUsd.value.trim() !== wsBudgetStr ||
+    parsedDraftThreshold.value !== (ws.quota_alert_threshold ?? 80) ||
+    draftQuotaEnforce.value !== Boolean(ws.quota_enforce) ||
     draftSso.value !== ws.sso_conflict_enabled ||
     draftHitl.value !== ws.hitl_enforced
   )
@@ -161,11 +184,25 @@ async function handleSave() {
     toast.error('月度 Token 配额须在 100,000 至 1,000,000,000 之间')
     return
   }
+  const rawBudget = draftBudgetUsd.value.trim()
+  let budgetVal: number | undefined
+  if (rawBudget) {
+    const parsed = Number(rawBudget)
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 1_000_000) {
+      toast.error('月度费用预算须在 $1 至 $1,000,000 之间')
+      return
+    }
+    budgetVal = parsed
+  }
   saving.value = true
   try {
     await updateWorkspaceSettings(ws.id, {
       name,
       monthly_token_quota: quota,
+      monthly_budget_usd: budgetVal,
+      clear_monthly_budget_usd: !rawBudget && ws.monthly_budget_usd != null,
+      quota_alert_threshold: parsedDraftThreshold.value,
+      quota_enforce: draftQuotaEnforce.value,
       sso_conflict_enabled: draftSso.value,
       hitl_enforced: draftHitl.value,
     })
@@ -412,6 +449,48 @@ async function confirmDeleteWorkspace() {
         </button>
       </div>
 
+      <div class="grid gap-3 pt-1 sm:grid-cols-2">
+        <div class="space-y-1">
+          <label class="text-[11px] text-muted-foreground" for="wgt-budget">
+            月度费用预算 (USD，可选)
+          </label>
+          <Input
+            id="wgt-budget"
+            v-model="draftBudgetUsd"
+            type="number"
+            min="1"
+            max="1000000"
+            step="10"
+            placeholder="留空表示不限"
+            class="h-8 font-mono text-xs tabular-nums"
+          />
+        </div>
+        <div class="space-y-1">
+          <label class="text-[11px] text-muted-foreground" for="wgt-threshold">
+            告警阈值 (50% - 99%)
+          </label>
+          <Input
+            id="wgt-threshold"
+            v-model="draftAlertThreshold"
+            type="number"
+            min="50"
+            max="99"
+            step="1"
+            class="h-8 font-mono text-xs tabular-nums"
+          />
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between gap-4 border-t border-border/60 pt-3">
+        <div>
+          <p class="text-xs font-medium">空间超额硬限流</p>
+          <p class="mt-0.5 text-[11px] text-muted-foreground">
+            开启后，近 30 日 Token 或 USD 预算达上限将拦截非超级管理员的新调用。
+          </p>
+        </div>
+        <Switch v-model="draftQuotaEnforce" />
+      </div>
+
       <div class="rounded-xl border border-border/70 bg-surface-subtle p-3.5">
         <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
           <span class="text-muted-foreground">近 30 日累计消耗 / 空间配额</span>
@@ -422,15 +501,24 @@ async function confirmDeleteWorkspace() {
           </span>
         </div>
         <Progress :model-value="quotaPercent" class="h-1.5" />
-        <p class="mt-2 text-[11px] text-muted-foreground">
-          {{
-            quotaPercent >= 100
-              ? '已达或超过月度配额上限，请及时扩容或排查高频调用。'
-              : quotaPercent >= 80
-                ? '消耗已超过 80% 预警线，建议关注用量趋势。'
-                : '当前空间配额充足，左侧导航栏同步显示实时进度。'
-          }}
-        </p>
+        <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <p class="text-muted-foreground">
+            {{
+              quotaPercent >= 100
+                ? '已达或超过月度配额上限，请及时扩容或排查高频调用。'
+                : quotaPercent >= parsedDraftThreshold
+                  ? `消耗已超过 ${parsedDraftThreshold}% 预警线，建议关注用量趋势。`
+                  : '当前空间配额充足，左侧导航栏同步显示实时进度。'
+            }}
+          </p>
+          <button
+            type="button"
+            class="shrink-0 cursor-pointer font-medium text-foreground underline-offset-2 hover:underline"
+            @click="goToUsageQuotas"
+          >
+            前往四层配额治理 →
+          </button>
+        </div>
       </div>
     </div>
 

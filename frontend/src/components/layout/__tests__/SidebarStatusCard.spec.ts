@@ -377,4 +377,34 @@ describe('SidebarStatusCard', () => {
     expect(pgInfoText?.getAttribute('title')).toBe('PostgreSQL + pgvector 1.0.0')
     wrapper.unmount()
   })
+
+  it('respects dynamic alert_threshold and renders optional monthly USD budget bar', async () => {
+    seedUser('super_admin', ['agent.config', 'audit.view'])
+    const wrapper = mountCard({
+      workspacesPayload: makeWorkspaces({
+        quota: {
+          used_tokens_30d: 45_000_000,
+          monthly_token_quota: 68_000_000,
+          percent: 66,
+          used_cost_usd_30d: 120.5,
+          monthly_budget_usd: 200,
+          budget_percent: 60,
+          quota_enforce: true,
+          alert_threshold: 65,
+        },
+      }),
+      health: makeHealth(),
+    })
+    await flushPromises()
+
+    // Trigger badge displays 硬限流 when enforce=true and percent >= custom threshold (66 >= 65)
+    expect(wrapper.text()).toContain('硬限流')
+
+    await wrapper.find('[data-testid="sidebar-status-trigger"]').trigger('click')
+    await flushPromises()
+
+    expect(document.body.textContent).toContain('月度费用预算')
+    expect(document.body.textContent).toContain('$120.50 / $200.00 (60%)')
+    wrapper.unmount()
+  })
 })

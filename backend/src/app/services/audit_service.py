@@ -98,9 +98,22 @@ _ACTION_LABELS: dict[str, str] = {
     "mcp_server.update": "更新 MCP 服务",
     "mcp_server.delete": "删除 MCP 服务",
     "mcp_server.test": "测试 MCP 服务",
+    "mcp_server.test_all": "批量巡检 MCP 服务",
+    "mcp_server.tool_invoke": "在线试跑 MCP 工具",
+    "mcp.server.create": "创建 MCP 服务",
+    "mcp.server.update": "更新 MCP 服务",
+    "mcp.server.delete": "删除 MCP 服务",
+    "mcp.server.test": "测试 MCP 服务",
     "workspace.create": "创建工作空间",
     "workspace.update": "更新工作空间",
+    "workspace.settings_update": "更新空间策略",
+    "workspace.quota_update": "更新空间配额与预算",
     "workspace.delete": "删除工作空间",
+    "quota.department_upsert": "更新部门配额策略",
+    "quota.department_delete": "删除部门配额策略",
+    "usage.pricing_upsert": "配置模型单价规则",
+    "usage.pricing_delete": "删除自定义模型单价",
+    "usage.pricing_recalculate": "重算历史估算费用",
     "prompt.create": "创建提示词模板",
     "prompt.publish": "发布提示词版本",
     "prompt.delete": "删除提示词模板",
@@ -123,6 +136,8 @@ _HIGH_RISK_TOKENS = (
 _MEDIUM_RISK_TOKENS = (
     "create",
     "update",
+    "upsert",
+    "recalculate",
     "rotate",
     "disable",
     "enable",
@@ -134,6 +149,7 @@ _MEDIUM_RISK_TOKENS = (
     "cancel",
     "toggle",
     "apply",
+    "invoke",
     "case_from_trace",
     "trigger_reindex",
 )
@@ -177,8 +193,20 @@ def classify_audit_action(action: str, resource_type: str = "") -> dict[str, str
         act.startswith("agent_config.")
         or act.startswith("agent_profile.")
         or act.startswith("mcp_server.")
+        or act.startswith("mcp.")
         or act.startswith("workspace.")
-        or rt in ("system_config", "agent_profile", "mcp_server", "workspace", "embedding_model")
+        or act.startswith("quota.")
+        or act.startswith("usage.")
+        or rt
+        in (
+            "system_config",
+            "agent_profile",
+            "mcp_server",
+            "workspace",
+            "embedding_model",
+            "department_quota",
+            "model_pricing_rule",
+        )
     ):
         category = "config"
     else:
@@ -243,6 +271,7 @@ def normalize_trace_spans(r: LlmUsageLog) -> list[dict[str, Any]]:
                     "action": str(sp.get("action") or "span"),
                     "name": str(sp.get("name") or f"阶段 {idx}"),
                     "source": str(sp.get("source") or "llm"),
+                    "server_id": str(sp.get("server_id") or ""),
                     "server_name": str(sp.get("server_name") or ""),
                     "input": str(sp.get("input") or ""),
                     "output": str(sp.get("output") or ""),
@@ -262,6 +291,7 @@ def normalize_trace_spans(r: LlmUsageLog) -> list[dict[str, Any]]:
                 "action": "llm_response",
                 "name": f"{r.model or 'LLM'} 生成响应",
                 "source": "llm",
+                "server_id": "",
                 "server_name": "",
                 "input": (r.query_preview or "")[:400],
                 "output": (r.response_preview or r.error_message or "")[:500],
@@ -348,30 +378,10 @@ async def record_audit(
             pass
 
 
-_MODEL_RATES_PER_M: list[tuple[str, float, float]] = [
-    ("gemini-2.5-flash-lite", 0.10, 0.40),
-    ("gemini-3.1-flash-lite", 0.25, 1.50),
-    ("gpt-4o-mini", 0.15, 0.60),
-    ("deepseek-v3.2", 0.26, 0.38),
-    ("deepseek-chat", 0.26, 0.38),
-    ("gpt-4.1-mini", 0.40, 1.60),
-    ("gpt-4.1", 2.00, 8.00),
-    ("claude-sonnet", 3.00, 15.00),
-]
-
-
 def _estimate_cost_usd_micros(model: str, prompt_tokens: int, completion_tokens: int) -> int:
-    total = prompt_tokens + completion_tokens
-    if total <= 0:
-        return 0
-    model_l = (model or "").lower()
-    in_rate, out_rate = 0.50, 2.00
-    for key, r_in, r_out in _MODEL_RATES_PER_M:
-        if key in model_l:
-            in_rate, out_rate = r_in, r_out
-            break
-    # $1 / 1M tokens == 1 micro-dollar per token
-    return max(1, round(prompt_tokens * in_rate + completion_tokens * out_rate))
+    from app.services import usage_quota_service
+
+    return usage_quota_service.estimate_cost_usd_micros(model, prompt_tokens, completion_tokens)
 
 
 async def record_llm_usage(
@@ -400,7 +410,14 @@ async def record_llm_usage(
     cost_usd_micros: int = 0,
 ) -> None:
     total = total_tokens or (prompt_tokens + completion_tokens)
-    est_cost = cost_usd_micros or _estimate_cost_usd_micros(model, prompt_tokens, completion_tokens)
+    if cost_usd_micros > 0:
+        est_cost = cost_usd_micros
+    else:
+        from app.services import usage_quota_service
+
+        est_cost = await usage_quota_service.estimate_cost_usd_micros_async(
+            db, model, prompt_tokens, completion_tokens
+        )
     req_id = request_id if request_id is not None else get_request_id()
     log = LlmUsageLog(
         user_id=user_id,
@@ -830,136 +847,9 @@ async def get_dashboard_overview(db: AsyncSession) -> dict[str, Any]:
 
 
 async def get_usage_stats(db: AsyncSession, *, days: int = 14) -> dict[str, Any]:
-    span_days = max(1, min(90, int(days)))
-    now = datetime.now(UTC)
-    start_day = (now - timedelta(days=span_days - 1)).replace(
-        hour=0, minute=0, second=0, microsecond=0
-    )
-    rows = (
-        await db.execute(select(LlmUsageLog).where(LlmUsageLog.created_at >= start_day))
-    ).scalars().all()
+    from app.services import usage_quota_service
 
-    daily_map: dict[str, dict[str, Any]] = {}
-    for i in range(span_days):
-        d = (start_day + timedelta(days=i)).strftime("%Y-%m-%d")
-        daily_map[d] = {
-            "date": d,
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "cost_micros": 0,
-            "ttft_vals": [],
-            "latency_vals": [],
-            "requests": 0,
-        }
-
-    model_map: dict[str, dict[str, Any]] = {}
-    user_map: dict[str, dict[str, Any]] = {}
-    total_input = 0
-    total_output = 0
-    total_cost_micros = 0
-    all_ttft: list[int] = []
-
-    for r in rows:
-        dt = _ensure_utc(r.created_at)
-        if dt is None:
-            continue
-        key = dt.strftime("%Y-%m-%d")
-        if key in daily_map:
-            bucket = daily_map[key]
-            bucket["input_tokens"] += r.prompt_tokens
-            bucket["output_tokens"] += r.completion_tokens
-            bucket["cost_micros"] += r.cost_usd_micros or 0
-            bucket["requests"] += 1
-            if r.ttft_ms:
-                bucket["ttft_vals"].append(r.ttft_ms)
-            if r.latency_ms:
-                bucket["latency_vals"].append(r.latency_ms)
-
-        m_name = r.model or "unknown"
-        m_bucket = model_map.setdefault(
-            m_name, {"name": m_name, "tokens": 0, "requests": 0, "cost_micros": 0}
-        )
-        m_bucket["tokens"] += r.total_tokens
-        m_bucket["requests"] += 1
-        m_bucket["cost_micros"] += r.cost_usd_micros or 0
-
-        u_name = r.username or "system"
-        u_bucket = user_map.setdefault(
-            u_name,
-            {"username": u_name, "requests": 0, "total_tokens": 0, "latency_sum": 0, "cost_micros": 0},
-        )
-        u_bucket["requests"] += 1
-        u_bucket["total_tokens"] += r.total_tokens
-        u_bucket["latency_sum"] += r.latency_ms
-        u_bucket["cost_micros"] += r.cost_usd_micros or 0
-
-        total_input += r.prompt_tokens
-        total_output += r.completion_tokens
-        total_cost_micros += r.cost_usd_micros or 0
-        if r.ttft_ms:
-            all_ttft.append(r.ttft_ms)
-
-    daily_out: list[dict[str, Any]] = []
-    for bucket in daily_map.values():
-        lats = sorted(bucket["latency_vals"])
-        p95 = lats[max(0, int((len(lats) - 1) * 0.95))] if lats else 0
-        ttfts = bucket["ttft_vals"]
-        daily_out.append(
-            {
-                "date": bucket["date"][5:],
-                "full_date": bucket["date"],
-                "input_tokens": bucket["input_tokens"],
-                "output_tokens": bucket["output_tokens"],
-                "cost_usd": round(bucket["cost_micros"] / 1_000_000, 4),
-                "ttft_ms": round(sum(ttfts) / len(ttfts)) if ttfts else 0,
-                "p95_ms": p95,
-                "requests": bucket["requests"],
-            }
-        )
-
-    by_model = [
-        {
-            "name": v["name"],
-            "tokens": v["tokens"],
-            "requests": v["requests"],
-            "cost_usd": round(v["cost_micros"] / 1_000_000, 4),
-        }
-        for v in sorted(model_map.values(), key=lambda x: x["tokens"], reverse=True)
-    ]
-    user_rows = (await db.execute(select(User))).scalars().all()
-    user_meta = {
-        u.username: {
-            "display_name": u.display_name or u.username,
-            "department": u.department or "默认部门",
-            "last_active_at": u.last_login_at.isoformat() if u.last_login_at else "",
-        }
-        for u in user_rows
-    }
-    by_user = [
-        {
-            "username": v["username"],
-            "display_name": user_meta.get(v["username"], {}).get("display_name", v["username"]),
-            "department": user_meta.get(v["username"], {}).get("department", "默认部门"),
-            "last_active_at": user_meta.get(v["username"], {}).get("last_active_at", ""),
-            "requests": v["requests"],
-            "total_tokens": v["total_tokens"],
-            "avg_latency_ms": round(v["latency_sum"] / v["requests"]) if v["requests"] else 0,
-            "cost_usd": round(v["cost_micros"] / 1_000_000, 4),
-        }
-        for v in sorted(user_map.values(), key=lambda x: x["total_tokens"], reverse=True)
-    ]
-    return {
-        "days": span_days,
-        "total_tokens": total_input + total_output,
-        "total_input_tokens": total_input,
-        "total_output_tokens": total_output,
-        "total_requests": len(rows),
-        "avg_ttft_ms": round(sum(all_ttft) / len(all_ttft)) if all_ttft else 0,
-        "total_cost_usd": round(total_cost_micros / 1_000_000, 4),
-        "daily": daily_out,
-        "by_model": by_model,
-        "by_user": by_user,
-    }
+    return await usage_quota_service.get_usage_analytics(db, days=days)
 
 
 def _apply_trace_base_stmt(

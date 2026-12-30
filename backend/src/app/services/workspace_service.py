@@ -37,6 +37,11 @@ def _serialize_workspace(w: Workspace) -> dict[str, Any]:
         "name": w.name,
         "slug": w.slug,
         "monthly_token_quota": int(w.monthly_token_quota),
+        "quota_enforce": bool(w.quota_enforce),
+        "monthly_budget_usd": float(w.monthly_budget_usd)
+        if w.monthly_budget_usd is not None
+        else None,
+        "quota_alert_threshold": int(w.quota_alert_threshold or 80),
         "sso_conflict_enabled": bool(w.sso_conflict_enabled),
         "fernet_mask_enabled": True,
         "hitl_enforced": bool(w.hitl_enforced),
@@ -55,6 +60,9 @@ async def ensure_default_workspaces(db: AsyncSession) -> list[Workspace]:
         name="默认企业空间",
         slug="default",
         monthly_token_quota=68_000_000,
+        quota_enforce=False,
+        monthly_budget_usd=None,
+        quota_alert_threshold=80,
         sso_conflict_enabled=True,
         fernet_mask_enabled=True,
         hitl_enforced=True,
@@ -89,15 +97,27 @@ async def get_workspaces_payload(db: AsyncSession, current_user: dict[str, Any])
     active_ws = await get_effective_workspace(db, str(user_id) if user_id else None)
 
     cutoff_30d = _now() - timedelta(days=30)
-    used_tokens = (
+    ws_agg = (
         await db.execute(
-            select(func.coalesce(func.sum(LlmUsageLog.total_tokens), 0)).where(
-                LlmUsageLog.created_at >= cutoff_30d
-            )
+            select(
+                func.coalesce(func.sum(LlmUsageLog.total_tokens), 0),
+                func.coalesce(func.sum(LlmUsageLog.cost_usd_micros), 0),
+            ).where(LlmUsageLog.created_at >= cutoff_30d)
         )
-    ).scalar() or 0
+    ).one()
+    used_tokens = int(ws_agg[0] or 0)
+    used_cost_usd_30d = round(int(ws_agg[1] or 0) / 1_000_000, 4)
     quota_total = max(1, int(active_ws.monthly_token_quota or 68_000_000))
-    pct = min(100, round((int(used_tokens) / quota_total) * 100))
+    pct = min(100, round((used_tokens / quota_total) * 100))
+    budget_limit = (
+        float(active_ws.monthly_budget_usd) if active_ws.monthly_budget_usd is not None else None
+    )
+    budget_pct = (
+        min(100, round((used_cost_usd_30d / max(0.0001, budget_limit)) * 100))
+        if budget_limit is not None
+        else None
+    )
+    alert_threshold = max(50, min(99, int(active_ws.quota_alert_threshold or 80)))
 
     user_row = (
         (await db.execute(select(User).where(User.id == str(user_id)))).scalar_one_or_none()
@@ -129,9 +149,14 @@ async def get_workspaces_payload(db: AsyncSession, current_user: dict[str, Any])
         "active_workspace_id": active_ws.id,
         "items": [_serialize_workspace(w) for w in rows],
         "quota": {
-            "used_tokens_30d": int(used_tokens),
+            "used_tokens_30d": used_tokens,
             "monthly_token_quota": quota_total,
             "percent": pct,
+            "used_cost_usd_30d": used_cost_usd_30d,
+            "monthly_budget_usd": budget_limit,
+            "budget_percent": budget_pct,
+            "quota_enforce": bool(active_ws.quota_enforce),
+            "alert_threshold": alert_threshold,
         },
         "personal_quota": {
             "used_tokens_30d": int(personal_used),
@@ -184,11 +209,15 @@ async def create_workspace(db: AsyncSession, data: dict[str, Any]) -> dict[str, 
             raise BadRequestError("工作空间标识已存在")
         slug = f"{slug[:70]}-{uuid.uuid4().hex[:6]}"
 
+    raw_budget = data.get("monthly_budget_usd")
     ws = Workspace(
         id=f"ws-{uuid.uuid4().hex[:10]}",
         name=name,
         slug=slug,
         monthly_token_quota=int(data.get("monthly_token_quota") or 68_000_000),
+        quota_enforce=bool(data.get("quota_enforce", False)),
+        monthly_budget_usd=float(raw_budget) if raw_budget is not None else None,
+        quota_alert_threshold=max(50, min(99, int(data.get("quota_alert_threshold") or 80))),
         sso_conflict_enabled=bool(data.get("sso_conflict_enabled", True)),
         fernet_mask_enabled=True,
         hitl_enforced=bool(data.get("hitl_enforced", True)),
@@ -231,11 +260,20 @@ async def update_workspace_settings(
 
     for field in (
         "monthly_token_quota",
+        "quota_enforce",
         "sso_conflict_enabled",
         "hitl_enforced",
     ):
         if updates.get(field) is not None:
             setattr(ws, field, updates[field])
+
+    if updates.get("clear_monthly_budget_usd"):
+        ws.monthly_budget_usd = None
+    elif updates.get("monthly_budget_usd") is not None:
+        ws.monthly_budget_usd = float(updates["monthly_budget_usd"])
+
+    if updates.get("quota_alert_threshold") is not None:
+        ws.quota_alert_threshold = max(50, min(99, int(updates["quota_alert_threshold"])))
 
     # Security baseline: Fernet encryption and response masking cannot be disabled
     ws.fernet_mask_enabled = True

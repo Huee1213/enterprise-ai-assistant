@@ -141,10 +141,10 @@ async def playground_stream(
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    from app.services import api_key_service, config_service
+    from app.services import api_key_service, config_service, usage_quota_service
 
     p = await prompt_service.get_prompt(db, prompt_id)
-    await api_key_service.check_api_key_token_quota(db, user.get("api_key_id"))
+    await usage_quota_service.enforce_all_quotas(db, user)
     if user.get("api_key_id"):
         cfg = await config_service.get_effective_config(db)
         p_mc = p.get("model_config") if isinstance(p.get("model_config"), dict) else {}
@@ -177,10 +177,10 @@ async def compare_stream(
     user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    from app.services import api_key_service, config_service
+    from app.services import api_key_service, config_service, usage_quota_service
 
     p = await prompt_service.get_prompt(db, prompt_id)
-    await api_key_service.check_api_key_token_quota(db, user.get("api_key_id"))
+    await usage_quota_service.enforce_all_quotas(db, user)
     if user.get("api_key_id"):
         cfg = await config_service.get_effective_config(db)
         p_mc = p.get("model_config") if isinstance(p.get("model_config"), dict) else {}

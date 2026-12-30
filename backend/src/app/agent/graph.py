@@ -125,13 +125,21 @@ def build_agent_graph(
 
     for t in builtin_tools:
         tool_map[t.name] = t
-        tool_meta[t.name] = {"source": "builtin", "server_name": "", "require_approval": False}
+        tool_meta[t.name] = {
+            "source": "builtin",
+            "server_id": "",
+            "server_name": "",
+            "original_name": t.name,
+            "require_approval": False,
+        }
         all_tools.append(t)
     for mt in mcp_tools:
         tool_map[mt.tool.name] = mt.tool
         tool_meta[mt.tool.name] = {
             "source": "mcp",
+            "server_id": mt.server_id,
             "server_name": mt.server_name,
+            "original_name": mt.original_name or mt.tool.name,
             "require_approval": bool(mt.require_approval),
         }
         all_tools.append(mt.tool)
@@ -219,7 +227,7 @@ def build_agent_graph(
                     args = json.loads(args)
                 except Exception:
                     args = {"raw": args}
-            meta = tool_meta.get(name, {"source": "builtin", "server_name": ""})
+            meta = tool_meta.get(name, {"source": "builtin", "server_id": "", "server_name": ""})
             t0 = time.perf_counter()
             tool_obj = tool_map.get(name)
             if tool_obj is None:
@@ -237,6 +245,7 @@ def build_agent_graph(
                         "tool_call_id": tc_id,
                         "name": name,
                         "source": meta["source"],
+                        "server_id": meta.get("server_id", ""),
                         "server_name": meta["server_name"],
                         "args": args,
                         "output": output[:500],
@@ -380,12 +389,15 @@ async def _consume_graph_stream(
                             step_num += 1
                             tool_calls_count += 1
                             elapsed_ms = max(0, int((time.perf_counter() - run_start) * 1000))
-                            meta = tool_meta.get(tc_name, {"source": "builtin", "server_name": ""})
+                            meta = tool_meta.get(
+                                tc_name, {"source": "builtin", "server_id": "", "server_name": ""}
+                            )
                             step_data = {
                                 "step": step_num,
                                 "action": "llm_call",
                                 "name": tc_name,
                                 "source": meta["source"],
+                                "server_id": meta.get("server_id", ""),
                                 "server_name": meta["server_name"],
                                 "input": json.dumps(args, ensure_ascii=False),
                                 "output": f"调用工具 {tc_name}",
@@ -417,7 +429,8 @@ async def _consume_graph_stream(
                         dur = recorded["duration_ms"] if recorded else 0
                         end_ms = max(0, int((time.perf_counter() - run_start) * 1000))
                         meta = tool_meta.get(
-                            tm.name or "", {"source": "builtin", "server_name": ""}
+                            tm.name or "",
+                            {"source": "builtin", "server_id": "", "server_name": ""},
                         )
                         step_num += 1
                         step_data = {
@@ -425,6 +438,7 @@ async def _consume_graph_stream(
                             "action": "tool_execution",
                             "name": tm.name or "",
                             "source": meta["source"],
+                            "server_id": meta.get("server_id", ""),
                             "server_name": meta["server_name"],
                             "input": json.dumps(args, ensure_ascii=False)
                             if isinstance(args, (dict, list))

@@ -26,7 +26,7 @@ from app.services import (
     audit_service,
     config_service,
     retrieval_service,
-    user_service,
+    usage_quota_service,
 )
 
 logger = structlog.get_logger(__name__)
@@ -154,10 +154,7 @@ async def openai_chat_completions(
         raise BadRequestError("messages 不能为空", code="INVALID_REQUEST")
 
     user_id = current_user["user_id"]
-    await user_service.check_user_token_quota(
-        db, user_id, str(current_user.get("role") or "employee")
-    )
-    await api_key_service.check_api_key_token_quota(db, current_user.get("api_key_id"))
+    await usage_quota_service.enforce_all_quotas(db, current_user)
 
     cfg = await config_service.get_effective_config(db)
     default_model = str(cfg.get("llm_model") or "gpt-4o-mini").strip() or "gpt-4o-mini"
