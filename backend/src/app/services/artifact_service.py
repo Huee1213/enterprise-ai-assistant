@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import io
 import re
 import uuid
@@ -14,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.exceptions import BadRequestError, NotFoundError
-from app.core.storage import get_doc_storage
 from app.models.chat import Artifact, ArtifactVersion
 from app.models.knowledge import Document, KnowledgeBase
 
@@ -292,39 +290,39 @@ async def save_artifact_to_kb(
         raise NotFoundError("目标知识库不存在")
     from app.services import knowledge_service
 
-    await knowledge_service.assert_kb_access(db, kb_id, user, admin_bypass=True)
-
     md = a.content_markdown or html_to_markdown_simple(a.content_html) or a.title
     raw_bytes = md.encode("utf-8")
     safe_name = re.sub(r'[\\/*?:"<>|]+', "_", a.title).strip()[:120] or "canvas_doc"
     filename = f"{safe_name}.md"
-    doc_id = str(uuid.uuid4())
-    storage_key = await get_doc_storage().save_bytes(f"{doc_id}_{filename}", raw_bytes)
-    doc = Document(
-        id=doc_id,
+    doc_dict = await knowledge_service.create_document_record(
+        db,
         kb_id=kb.id,
         filename=filename,
-        storage_key=storage_key,
-        content_type="md",
-        file_size=len(raw_bytes),
-        file_hash=hashlib.sha256(raw_bytes).hexdigest(),
-        status="pending",
-        progress=0,
-        uploaded_by=user.get("user_id"),
+        content=raw_bytes,
+        uploaded_by=str(user.get("user_id") or ""),
+        user=user,
+        duplicate_policy="keep_both",
+        source_type="canvas_artifact",
     )
-    db.add(doc)
-    a.kb_saved_doc_id = doc.id
+    a.kb_saved_doc_id = doc_dict["id"]
     await db.commit()
 
     from app.workers.tasks import process_document_task, run_process_document
 
     if settings.taskiq_inmemory or settings.testing:
-        await run_process_document(doc.id)
+        await run_process_document(doc_dict["id"])
     else:
         try:
-            await process_document_task.kiq(doc.id)
+            await process_document_task.kiq(doc_dict["id"])
         except Exception:
-            await run_process_document(doc.id)
+            await run_process_document(doc_dict["id"])
 
-    await db.refresh(doc)
-    return {"document_id": doc.id, "kb_id": kb.id, "status": doc.status, "filename": doc.filename}
+    refreshed = (
+        await db.execute(select(Document).where(Document.id == doc_dict["id"]))
+    ).scalar_one_or_none()
+    return {
+        "document_id": doc_dict["id"],
+        "kb_id": kb.id,
+        "status": refreshed.status if refreshed else doc_dict["status"],
+        "filename": doc_dict["filename"],
+    }

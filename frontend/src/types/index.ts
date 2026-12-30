@@ -166,16 +166,38 @@ export interface SSEEvent {
   data: any
 }
 
+export type ChunkStrategy = 'smart_markdown' | 'recursive' | 'paragraph' | 'qa_pair'
+export type KbIndexHealth = 'healthy' | 'needs_reindex' | 'partial_vector' | 'error' | 'empty'
+export type DuplicatePolicy = 'keep_both' | 'skip' | 'overwrite' | 'reject'
+
 export interface KnowledgeBase {
   id: string
   name: string
   description: string
   visibility: 'public' | 'department' | 'private' | 'restricted'
+  allowed_departments: string[]
   chunk_size: number
   chunk_overlap: number
+  chunk_strategy: ChunkStrategy
+  custom_separator: string
+  storage_quota_mb: number | null
+  tags: string[]
+  is_archived: boolean
   embedding_model: string
   doc_count: number
+  ready_doc_count: number
+  processing_doc_count: number
+  failed_doc_count: number
+  disabled_doc_count: number
   chunk_count: number
+  vectorized_chunk_count: number
+  vector_coverage_pct: number
+  storage_bytes: number
+  member_count: number
+  bound_agent_count: number
+  bound_api_key_count: number
+  bound_eval_dataset_count: number
+  index_health: KbIndexHealth
   created_by?: string | null
   created_at: string
   updated_at: string
@@ -185,15 +207,136 @@ export interface KBMember {
   user_id: string
   username: string
   display_name: string
+  department?: string
   role: 'viewer' | 'editor' | 'owner'
 }
 
+export interface KbMemberCandidate {
+  id: string
+  username: string
+  display_name: string
+  department: string
+  role: string
+}
+
+export interface KbBindingItem {
+  id: string
+  name: string
+  status?: string
+}
+
+export interface KbBindings {
+  kb_id: string
+  kb_name: string
+  agents: KbBindingItem[]
+  api_keys: KbBindingItem[]
+  eval_datasets: KbBindingItem[]
+  total_bindings: number
+}
+
+export interface EmbeddingStatusInfo {
+  provider: string
+  model: string
+  ready: boolean
+  reason: string
+}
+
+export interface KnowledgeSummary {
+  total_kbs: number
+  active_kbs: number
+  archived_kbs: number
+  drifted_kb_count: number
+  total_docs: number
+  ready_docs: number
+  processing_docs: number
+  failed_docs: number
+  disabled_docs: number
+  total_chunks: number
+  vectorized_chunks: number
+  vector_coverage_pct: number
+  total_storage_bytes: number
+  storage_backend: string
+  disk_free_bytes: number
+  disk_total_bytes: number
+  current_embedding_model: string
+  embedding_status: EmbeddingStatusInfo
+}
+
+export interface StorageStatsInfo {
+  backend: string
+  root_dir: string
+  disk_total_bytes: number
+  disk_used_bytes: number
+  disk_free_bytes: number
+  object_count: number
+  objects_total_bytes: number
+}
+
+export interface OrphanFileItem {
+  key: string
+  size_bytes: number
+  updated_at: string
+}
+
+export interface MissingFileItem {
+  doc_id: string
+  kb_id: string
+  kb_name: string
+  filename: string
+  storage_key: string
+  file_size: number
+}
+
+export interface EmbeddingDistributionItem {
+  model: string
+  dim: number
+  chunk_count: number
+  is_current: boolean
+}
+
+export interface StorageDiagnostics {
+  storage: StorageStatsInfo
+  orphan_count: number
+  orphan_total_bytes: number
+  orphan_files: OrphanFileItem[]
+  missing_count: number
+  missing_files: MissingFileItem[]
+  embedding_distribution: EmbeddingDistributionItem[]
+  current_embedding_model: string
+  embedding_status: EmbeddingStatusInfo
+  per_kb_breakdown: KnowledgeBase[]
+}
+
+export interface ChunkPreviewItem {
+  index: number
+  content: string
+  token_count: number
+  char_count: number
+  metadata: Record<string, unknown>
+}
+
+export interface ChunkPreviewResponse {
+  strategy: ChunkStrategy
+  chunk_size: number
+  chunk_overlap: number
+  total_chunks: number
+  total_tokens: number
+  avg_tokens: number
+  min_tokens: number
+  max_tokens: number
+  truncated: boolean
+  chunks: ChunkPreviewItem[]
+}
+
 export interface RetrievalHit {
+  chunk_id?: string
   kb_id: string
   kb_name: string
   doc_id: string
   source: string
   chunk_index: number
+  token_count?: number
+  metadata?: Record<string, unknown>
   content: string
   score: number
   vec_score: number
@@ -205,6 +348,20 @@ export interface RetrievalHit {
   match_type: string
 }
 
+export interface RetrievalTestResult {
+  hits: RetrievalHit[]
+  latencyMs: number
+  mode: string
+}
+
+export interface RetrieveToEvalResult {
+  dataset_id: string
+  dataset_name: string
+  created_dataset: boolean
+  case_id: string
+  case_count: number
+}
+
 export interface DocumentInfo {
   id: string
   kb_id?: string
@@ -212,19 +369,48 @@ export interface DocumentInfo {
   filename: string
   size: number
   content_type: string
+  file_hash?: string
   status?: string
   progress?: number
   error_message?: string
+  is_enabled?: boolean
+  source_type?: 'upload' | 'manual_text' | 'canvas_artifact' | string
+  tags?: string[]
+  version?: number
+  char_count?: number
+  token_count?: number
+  embedding_model?: string
+  embedding_dim?: number
+  last_indexed_at?: string | null
+  uploaded_by?: string | null
+  uploader_name?: string
   uploaded_at: string
   updated_at?: string
   chunk_count: number
+  duplicate_action?: 'skipped' | 'overwritten' | string | null
 }
 
 export interface DocumentChunk {
+  id?: string
   index: number
   content: string
   token_count?: number
+  char_count?: number
   metadata?: Record<string, unknown>
+  is_enabled?: boolean
+  is_edited?: boolean
+  has_vector?: boolean
+  embedding_dim?: number
+  embedding_model?: string
+  updated_at?: string
+}
+
+export interface DocumentChunksPage {
+  doc_id: string
+  total: number
+  page: number
+  page_size: number
+  items: DocumentChunk[]
 }
 
 export interface DocumentDetail extends DocumentInfo {

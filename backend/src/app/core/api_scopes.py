@@ -332,7 +332,14 @@ def resolve_route_policy(method: str, path: str) -> tuple[str, list[str]]:
 
     # Knowledge bases & RAG
     if _prefix_match(p, "/api/v1/knowledge"):
-        if m == "GET" or p == "/api/v1/knowledge/retrieve-test":
+        if p == "/api/v1/knowledge/storage/cleanup-orphans":
+            return ("hard_blocked", [])
+        if p == "/api/v1/knowledge/retrieve-to-eval" and m == "POST":
+            return ("require_all", ["knowledge:read", "evals:write"])
+        if m == "GET" or p in (
+            "/api/v1/knowledge/retrieve-test",
+            "/api/v1/knowledge/chunk-preview",
+        ):
             return ("require_all", ["knowledge:read"])
         return ("require_all", ["knowledge:write"])
 

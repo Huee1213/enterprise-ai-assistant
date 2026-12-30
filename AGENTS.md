@@ -39,7 +39,8 @@ enterprise-ai-assistant/
 │   │   ├── 0007_api_keys_enhancement.py
 │   │   ├── 0008_logs_trace_enhancement.py
 │   │   ├── 0009_usage_quota_enhancement.py
-│   │   └── 0010_mcp_connectors_enhancement.py
+│   │   ├── 0010_mcp_connectors_enhancement.py
+│   │   └── 0011_knowledge_storage_enhancement.py
 │   ├── Dockerfile & entrypoint.sh
 │   ├── src/app/
 │   │   ├── main.py               # FastAPI 应用工厂与 lifespan（自动种子化默认管理员与默认企业空间）
@@ -67,6 +68,7 @@ enterprise-ai-assistant/
 │       ├── components/
 │       │   ├── ui/               # shadcn-vue (Reka UI) 基础组件
 │       │   ├── api-keys/         # ApiKeyFormDialog, ApiKeyRotateDialog, ApiKeyDetailSheet
+│       │   ├── knowledge/        # kbMeta, KnowledgeBaseFormDialog, KbMembersDialog, DocumentUploadDialog, DocumentDetailSheet, RetrieveToEvalDialog
 │       │   ├── logs/             # TraceDetailSheet, AuditDetailSheet, TraceToEvalDialog, LogsCleanupDialog
 │       │   ├── mcp/              # mcpMeta, McpServerFormDialog, McpServerDetailSheet, McpToolPlaygroundDialog
 │       │   ├── usage/            # WorkspaceQuotaDialog, DepartmentQuotaDialog, QuotaQuickEditDialog, ModelPricingDialog, CostRecalculateDialog
@@ -102,7 +104,7 @@ JWT_SECRET_KEY=dummy-check docker compose config --quiet
 
 ## 核心约定
 
-- **数据库迁移**：所有 Schema 变更必须通过 `backend/alembic/versions/` 管理（当前链条 `0001_initial_schema` → `0002_platform_prompts_evals` → `0003_prototype_parity` → `0004_user_quota_columns` → `0005_evals_enhancement` → `0006_jobs_enhancement` → `0007_api_keys_enhancement` → `0008_logs_trace_enhancement` → `0009_usage_quota_enhancement` → `0010_mcp_connectors_enhancement`）；`core/database.py` 使用可移植类型 `JSONBType`、`TSVectorType`、`VectorType`，确保生产走 PostgreSQL 原生类型，测试走 SQLite。
+- **数据库迁移**：所有 Schema 变更必须通过 `backend/alembic/versions/` 管理（当前链条 `0001_initial_schema` → `0002_platform_prompts_evals` → `0003_prototype_parity` → `0004_user_quota_columns` → `0005_evals_enhancement` → `0006_jobs_enhancement` → `0007_api_keys_enhancement` → `0008_logs_trace_enhancement` → `0009_usage_quota_enhancement` → `0010_mcp_connectors_enhancement` → `0011_kb_storage_enhancement`）；`core/database.py` 使用可移植类型 `JSONBType`、`TSVectorType`、`VectorType`，确保生产走 PostgreSQL 原生类型，测试走 SQLite。
 - **动态维度 `pgvector` 安全**：拼接表达式索引与 `vector({D})` cast 前，必须校验 `1 <= int(dim) <= 4000`；`SET LOCAL hnsw.iterative_scan` 必须包在 savepoint (`db.begin_nested()`) 中。
 - **安全与密钥**：
   - 密码使用 `pwdlib[argon2]`（Argon2id）；API Key 明文仅签发时返回一次，数据库仅存 SHA-256 摘要（支持在受保护端点作为 Bearer Token 鉴权）。

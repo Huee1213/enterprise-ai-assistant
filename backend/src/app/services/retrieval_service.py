@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import is_postgres_session
 from app.documents.chunker import tokenize_for_search
 from app.models.knowledge import Document, DocumentChunk, KBMember, KnowledgeBase
+from app.models.user import User
 from app.services import config_service, embedding_service
 
 logger = structlog.get_logger(__name__)
@@ -57,9 +58,13 @@ async def get_allowed_kb_ids(
     requested_kb_ids: list[str] | None = None,
     *,
     admin_bypass: bool = False,
+    include_archived: bool = False,
 ) -> list[str]:
     """Compute ACL-filtered KnowledgeBase IDs visible to `user`."""
-    all_kbs = (await db.execute(select(KnowledgeBase))).scalars().all()
+    stmt = select(KnowledgeBase)
+    if not include_archived:
+        stmt = stmt.where(KnowledgeBase.is_archived.is_(False))
+    all_kbs = (await db.execute(stmt)).scalars().all()
     if not all_kbs:
         return []
 
@@ -70,13 +75,42 @@ async def get_allowed_kb_ids(
     if can_bypass:
         allowed = {kb.id for kb in all_kbs}
     else:
-        user_id = user.get("user_id") or user.get("id") or ""
-        member_kb_ids = set(
-            (
-                await db.execute(select(KBMember.kb_id).where(KBMember.user_id == user_id))
-            ).scalars().all()
-        )
-        allowed = {kb.id for kb in all_kbs if kb.visibility == "public" or kb.id in member_kb_ids}
+        user_id = str(user.get("user_id") or user.get("id") or "")
+        member_kb_ids: set[str] = set()
+        if user_id:
+            member_kb_ids = set(
+                (
+                    await db.execute(select(KBMember.kb_id).where(KBMember.user_id == user_id))
+                ).scalars().all()
+            )
+        has_dept_kb = any(kb.visibility == "department" for kb in all_kbs)
+        raw_dept = user.get("department")
+        if has_dept_kb and (raw_dept is None or not str(raw_dept).strip()) and user_id:
+            db_dept = (
+                await db.execute(select(User.department).where(User.id == user_id))
+            ).scalar_one_or_none()
+            user_dept = (db_dept or "默认部门").strip()
+        else:
+            user_dept = (str(raw_dept) if raw_dept is not None else "默认部门").strip() or "默认部门"
+
+        allowed = set()
+        for kb in all_kbs:
+            if kb.visibility == "public":
+                allowed.add(kb.id)
+            elif kb.visibility == "department":
+                depts = {
+                    str(d).strip()
+                    for d in (kb.allowed_departments if isinstance(kb.allowed_departments, list) else [])
+                    if str(d).strip()
+                }
+                if (
+                    user_dept in depts
+                    or kb.id in member_kb_ids
+                    or (user_id and kb.created_by == user_id)
+                ):
+                    allowed.add(kb.id)
+            elif kb.id in member_kb_ids or (user_id and kb.created_by == user_id):
+                allowed.add(kb.id)
 
     key_kb_allowlist = user.get("api_key_allowed_kb_ids")
     if isinstance(key_kb_allowlist, list) and len(key_kb_allowlist) > 0:
@@ -135,6 +169,7 @@ async def _retrieve_postgres(
     query_dim: int,
     query_tokens: str,
     allowed_kb_ids: list[str],
+    doc_ids: list[str] | None,
     mode: str,
     w_vec: float,
     w_lex: float,
@@ -163,6 +198,10 @@ async def _retrieve_postgres(
         "w_vec": w_vec if use_vec else 0.0,
         "w_lex": w_lex if use_lex else 0.0,
     }
+    doc_filter_sql = ""
+    if doc_ids:
+        params["doc_ids"] = doc_ids
+        doc_filter_sql = " AND d.id = ANY(:doc_ids)"
 
     ctes: list[str] = []
     if use_vec:
@@ -171,12 +210,18 @@ async def _retrieve_postgres(
         params["qdim"] = dim_lit
         ctes.append(
             f"""semantic AS (
-                SELECT id,
-                       ROW_NUMBER() OVER (ORDER BY (embedding::vector({dim_lit})) <=> CAST(:qvec AS vector({dim_lit}))) AS rank,
-                       1.0 - ((embedding::vector({dim_lit})) <=> CAST(:qvec AS vector({dim_lit}))) AS vec_score
-                FROM document_chunks
-                WHERE kb_id = ANY(:kb_ids) AND embedding_dim = :qdim AND embedding IS NOT NULL
-                ORDER BY (embedding::vector({dim_lit})) <=> CAST(:qvec AS vector({dim_lit}))
+                SELECT dc.id,
+                       ROW_NUMBER() OVER (ORDER BY (dc.embedding::vector({dim_lit})) <=> CAST(:qvec AS vector({dim_lit}))) AS rank,
+                       1.0 - ((dc.embedding::vector({dim_lit})) <=> CAST(:qvec AS vector({dim_lit}))) AS vec_score
+                FROM document_chunks dc
+                JOIN documents d ON d.id = dc.doc_id
+                WHERE dc.kb_id = ANY(:kb_ids)
+                  AND dc.embedding_dim = :qdim
+                  AND dc.embedding IS NOT NULL
+                  AND dc.is_enabled = TRUE
+                  AND d.status = 'ready'
+                  AND d.is_enabled = TRUE{doc_filter_sql}
+                ORDER BY (dc.embedding::vector({dim_lit})) <=> CAST(:qvec AS vector({dim_lit}))
                 LIMIT :candidate_k
             )"""
         )
@@ -188,12 +233,17 @@ async def _retrieve_postgres(
     if use_lex:
         params["qtsquery"] = ts_query
         ctes.append(
-            """lexical AS (
-                SELECT id,
-                       ROW_NUMBER() OVER (ORDER BY ts_rank_cd(search_vector, to_tsquery('simple', :qtsquery)) DESC) AS rank,
-                       ts_rank_cd(search_vector, to_tsquery('simple', :qtsquery)) AS lex_score
-                FROM document_chunks
-                WHERE kb_id = ANY(:kb_ids) AND search_vector @@ to_tsquery('simple', :qtsquery)
+            f"""lexical AS (
+                SELECT dc.id,
+                       ROW_NUMBER() OVER (ORDER BY ts_rank_cd(dc.search_vector, to_tsquery('simple', :qtsquery)) DESC) AS rank,
+                       ts_rank_cd(dc.search_vector, to_tsquery('simple', :qtsquery)) AS lex_score
+                FROM document_chunks dc
+                JOIN documents d ON d.id = dc.doc_id
+                WHERE dc.kb_id = ANY(:kb_ids)
+                  AND dc.search_vector @@ to_tsquery('simple', :qtsquery)
+                  AND dc.is_enabled = TRUE
+                  AND d.status = 'ready'
+                  AND d.is_enabled = TRUE{doc_filter_sql}
                 ORDER BY lex_score DESC
                 LIMIT :candidate_k
             )"""
@@ -205,7 +255,8 @@ async def _retrieve_postgres(
 
     sql = f"""
         WITH {", ".join(ctes)}
-        SELECT c.id, c.doc_id, c.kb_id, c.chunk_index, c.content,
+        SELECT c.id AS chunk_id, c.doc_id, c.kb_id, c.chunk_index, c.content,
+               c.token_count, c.metadata AS chunk_metadata,
                d.filename AS source, k.name AS kb_name,
                COALESCE(s.vec_score, 0.0) AS vec_score,
                COALESCE(l.lex_score, 0.0) AS lex_score,
@@ -227,11 +278,14 @@ async def _retrieve_postgres(
     rows = (await db.execute(text(sql), params)).mappings().all()
     return [
         {
+            "chunk_id": str(r["chunk_id"]),
             "kb_id": str(r["kb_id"]),
             "kb_name": str(r["kb_name"]),
             "doc_id": str(r["doc_id"]),
             "source": str(r["source"]),
             "chunk_index": int(r["chunk_index"]),
+            "token_count": int(r["token_count"] or 0),
+            "metadata": dict(r["chunk_metadata"]) if isinstance(r["chunk_metadata"], dict) else {},
             "content": str(r["content"]),
             "vec_score": round(float(r["vec_score"]), 4),
             "lex_score": round(float(r["lex_score"]), 4),
@@ -252,20 +306,27 @@ async def _retrieve_sqlite_fallback(
     query_vec: list[float] | None,
     query_tokens: str,
     allowed_kb_ids: list[str],
+    doc_ids: list[str] | None,
     mode: str,
     w_vec: float,
     w_lex: float,
     candidate_k: int,
     limit: int,
 ) -> list[dict[str, Any]]:
-    rows = (
-        await db.execute(
-            select(DocumentChunk, Document.filename, KnowledgeBase.name)
-            .join(Document, Document.id == DocumentChunk.doc_id)
-            .join(KnowledgeBase, KnowledgeBase.id == DocumentChunk.kb_id)
-            .where(DocumentChunk.kb_id.in_(allowed_kb_ids))
+    stmt = (
+        select(DocumentChunk, Document.filename, KnowledgeBase.name)
+        .join(Document, Document.id == DocumentChunk.doc_id)
+        .join(KnowledgeBase, KnowledgeBase.id == DocumentChunk.kb_id)
+        .where(
+            DocumentChunk.kb_id.in_(allowed_kb_ids),
+            Document.status == "ready",
+            Document.is_enabled.is_(True),
+            DocumentChunk.is_enabled.is_(True),
         )
-    ).all()
+    )
+    if doc_ids:
+        stmt = stmt.where(Document.id.in_(doc_ids))
+    rows = (await db.execute(stmt)).all()
 
     q_tok_list = [t for t in query_tokens.lower().split() if t]
     use_vec = mode in ("hybrid", "vector") and bool(query_vec)
@@ -307,11 +368,14 @@ async def _retrieve_sqlite_fallback(
         match_type = "hybrid" if (v_rank and l_rank) else ("vector" if v_rank else "keyword")
         results.append(
             {
+                "chunk_id": chunk.id,
                 "kb_id": chunk.kb_id,
                 "kb_name": kb_name,
                 "doc_id": chunk.doc_id,
                 "source": filename,
                 "chunk_index": chunk.chunk_index,
+                "token_count": int(chunk.token_count or 0),
+                "metadata": dict(chunk.chunk_metadata) if isinstance(chunk.chunk_metadata, dict) else {},
                 "content": chunk.content,
                 "vec_score": round(v_score, 4),
                 "lex_score": round(l_score, 4),
@@ -398,6 +462,10 @@ async def retrieve(
     mode: str | None = None,
     top_k: int | None = None,
     use_rerank: bool = True,
+    score_threshold: float | None = None,
+    rrf_vector_weight: float | None = None,
+    rrf_keyword_weight: float | None = None,
+    doc_ids: list[str] | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     if not allowed_kb_ids or not query.strip():
@@ -411,9 +479,19 @@ async def retrieve(
     final_k = int(top_k or cfg.get("top_k") or 5)
     rerank_top_n = max(final_k, int(cfg.get("rerank_top_n") or 20))
     candidate_k = max(rerank_top_n, 20)
-    w_vec = float(cfg.get("rrf_vector_weight") if cfg.get("rrf_vector_weight") is not None else 1.0)
-    w_lex = float(cfg.get("rrf_keyword_weight") if cfg.get("rrf_keyword_weight") is not None else 1.0)
-    threshold = float(cfg.get("score_threshold") or 0.0)
+    w_vec = float(
+        rrf_vector_weight
+        if rrf_vector_weight is not None
+        else (cfg.get("rrf_vector_weight") if cfg.get("rrf_vector_weight") is not None else 1.0)
+    )
+    w_lex = float(
+        rrf_keyword_weight
+        if rrf_keyword_weight is not None
+        else (cfg.get("rrf_keyword_weight") if cfg.get("rrf_keyword_weight") is not None else 1.0)
+    )
+    threshold = float(
+        score_threshold if score_threshold is not None else (cfg.get("score_threshold") or 0.0)
+    )
 
     q_vec: list[float] | None = None
     q_dim = 0
@@ -435,6 +513,7 @@ async def retrieve(
             query_dim=q_dim,
             query_tokens=q_tokens,
             allowed_kb_ids=allowed_kb_ids,
+            doc_ids=doc_ids,
             mode=eff_mode,
             w_vec=w_vec,
             w_lex=w_lex,
@@ -447,6 +526,7 @@ async def retrieve(
             query_vec=q_vec,
             query_tokens=q_tokens,
             allowed_kb_ids=allowed_kb_ids,
+            doc_ids=doc_ids,
             mode=eff_mode,
             w_vec=w_vec,
             w_lex=w_lex,

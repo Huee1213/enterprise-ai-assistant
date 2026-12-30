@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     ForeignKey,
     Index,
@@ -31,9 +32,17 @@ class KnowledgeBase(Base):
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
     visibility: Mapped[str] = mapped_column(
         String(20), nullable=False, default="public", index=True
-    )  # public | restricted
+    )  # public | department | private | restricted
+    allowed_departments: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     chunk_size: Mapped[int] = mapped_column(Integer, nullable=False, default=1000)
     chunk_overlap: Mapped[int] = mapped_column(Integer, nullable=False, default=200)
+    chunk_strategy: Mapped[str] = mapped_column(
+        String(30), nullable=False, default="smart_markdown"
+    )  # smart_markdown | recursive | paragraph | qa_pair
+    custom_separator: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    storage_quota_mb: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    tags: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
+    is_archived: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     embedding_model: Mapped[str] = mapped_column(String(200), default="", nullable=False)
     created_by: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -67,6 +76,7 @@ class KBMember(Base):
 
 class Document(Base):
     __tablename__ = "documents"
+    __table_args__ = (Index("idx_documents_kb_hash", "kb_id", "file_hash"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     kb_id: Mapped[str] = mapped_column(
@@ -83,6 +93,17 @@ class Document(Base):
     progress: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
+    source_type: Mapped[str] = mapped_column(
+        String(20), default="upload", nullable=False
+    )  # upload | manual_text | canvas_artifact
+    tags: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    char_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    token_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    embedding_model: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    embedding_dim: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_indexed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     uploaded_by: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -117,6 +138,11 @@ class DocumentChunk(Base):
     embedding: Mapped[list[float] | None] = mapped_column(VectorType, nullable=True)
     embedding_dim: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     embedding_model: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    is_enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_edited: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, server_default=func.now()
     )

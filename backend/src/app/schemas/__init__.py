@@ -148,17 +148,28 @@ class PreferencesRequest(BaseModel):
 class KnowledgeBaseCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     description: str = ""
-    visibility: str = "public"  # public | restricted
+    visibility: str = "public"  # public | department | private | restricted
+    allowed_departments: list[str] = Field(default_factory=list)
     chunk_size: int = Field(default=1000, ge=100, le=8000)
     chunk_overlap: int = Field(default=200, ge=0, le=2000)
+    chunk_strategy: str = "smart_markdown"
+    custom_separator: str = Field(default="", max_length=64)
+    storage_quota_mb: int | None = Field(default=None, ge=1, le=102400)
+    tags: list[str] = Field(default_factory=list)
 
 
 class KnowledgeBaseUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     description: str | None = None
     visibility: str | None = None
+    allowed_departments: list[str] | None = None
     chunk_size: int | None = Field(default=None, ge=100, le=8000)
     chunk_overlap: int | None = Field(default=None, ge=0, le=2000)
+    chunk_strategy: str | None = None
+    custom_separator: str | None = Field(default=None, max_length=64)
+    storage_quota_mb: int | None = Field(default=None, ge=0, le=102400)
+    tags: list[str] | None = None
+    is_archived: bool | None = None
 
 
 class KnowledgeBaseOut(BaseModel):
@@ -166,11 +177,29 @@ class KnowledgeBaseOut(BaseModel):
     name: str
     description: str
     visibility: str
+    allowed_departments: list[str] = Field(default_factory=list)
     chunk_size: int
     chunk_overlap: int
+    chunk_strategy: str = "smart_markdown"
+    custom_separator: str = ""
+    storage_quota_mb: int | None = None
+    tags: list[str] = Field(default_factory=list)
+    is_archived: bool = False
     embedding_model: str
     doc_count: int = 0
+    ready_doc_count: int = 0
+    processing_doc_count: int = 0
+    failed_doc_count: int = 0
+    disabled_doc_count: int = 0
     chunk_count: int = 0
+    vectorized_chunk_count: int = 0
+    vector_coverage_pct: float = 0.0
+    storage_bytes: int = 0
+    member_count: int = 0
+    bound_agent_count: int = 0
+    bound_api_key_count: int = 0
+    bound_eval_dataset_count: int = 0
+    index_health: str = "empty"
     created_by: str | None = None
     created_at: str
     updated_at: str
@@ -185,11 +214,39 @@ class KBMemberOut(BaseModel):
     user_id: str
     username: str
     display_name: str
+    department: str = "默认部门"
     role: str
 
 
 class KBMemberUpdateRequest(BaseModel):
     members: list[KBMemberEntry] = Field(default_factory=list)
+
+
+class KBReindexRequest(BaseModel):
+    mode: str = Field(default="reembed", pattern="^(reembed|rechunk)$")
+    preserve_manual_chunks: bool = True
+
+
+class ChunkPreviewRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=200000)
+    strategy: str = "smart_markdown"
+    chunk_size: int = Field(default=1000, ge=100, le=8000)
+    chunk_overlap: int = Field(default=200, ge=0, le=2000)
+    custom_separator: str = Field(default="", max_length=64)
+    is_markdown: bool = True
+
+
+class TextDocumentCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=180)
+    content: str = Field(..., min_length=1, max_length=2_000_000)
+    format: str = Field(default="md", pattern="^(md|txt)$")
+    tags: list[str] = Field(default_factory=list)
+
+
+class DocumentUpdateRequest(BaseModel):
+    filename: str | None = Field(default=None, min_length=1, max_length=255)
+    is_enabled: bool | None = None
+    tags: list[str] | None = None
 
 
 class DocumentOut(BaseModel):
@@ -199,19 +256,52 @@ class DocumentOut(BaseModel):
     filename: str
     content_type: str
     size: int
+    file_hash: str = ""
     status: str
     progress: int
     error_message: str = ""
     chunk_count: int
+    is_enabled: bool = True
+    source_type: str = "upload"
+    tags: list[str] = Field(default_factory=list)
+    version: int = 1
+    char_count: int = 0
+    token_count: int = 0
+    embedding_model: str = ""
+    embedding_dim: int = 0
+    last_indexed_at: str | None = None
+    uploaded_by: str | None = None
+    uploader_name: str = ""
     uploaded_at: str
     updated_at: str
+    duplicate_action: str | None = None
 
 
 class ChunkOut(BaseModel):
+    id: str = ""
     index: int
     content: str
     token_count: int = 0
+    char_count: int = 0
     metadata: dict[str, Any] = Field(default_factory=dict)
+    is_enabled: bool = True
+    is_edited: bool = False
+    has_vector: bool = False
+    embedding_dim: int = 0
+    embedding_model: str = ""
+    updated_at: str = ""
+
+
+class ChunkCreateRequest(BaseModel):
+    content: str = Field(..., min_length=1, max_length=20000)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    is_enabled: bool = True
+
+
+class ChunkUpdateRequest(BaseModel):
+    content: str | None = Field(default=None, min_length=1, max_length=20000)
+    metadata: dict[str, Any] | None = None
+    is_enabled: bool | None = None
 
 
 class DocumentDetailOut(DocumentOut):
@@ -223,20 +313,44 @@ class BatchDeleteDocsRequest(BaseModel):
     ids: list[str] = Field(default_factory=list)
 
 
+class BatchDocActionRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list)
+    action: str = Field(..., pattern="^(enable|disable|retry|delete|move)$")
+    target_kb_id: str | None = None
+
+
 class RetrieveTestRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=2000)
     kb_ids: list[str] = Field(default_factory=list)
+    doc_ids: list[str] = Field(default_factory=list)
     mode: str | None = None  # hybrid | vector | keyword
     top_k: int | None = Field(default=None, ge=1, le=50)
     use_rerank: bool = True
+    score_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
+    rrf_vector_weight: float | None = Field(default=None, ge=0.0, le=5.0)
+    rrf_keyword_weight: float | None = Field(default=None, ge=0.0, le=5.0)
+
+
+class RetrieveToEvalRequest(BaseModel):
+    dataset_id: str | None = None
+    new_dataset_name: str = ""
+    category: str = "召回回归"
+    query: str = Field(..., min_length=1, max_length=2000)
+    expected: str = ""
+    context_hint: str = ""
+    kb_ids: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
 
 
 class RetrievalHit(BaseModel):
+    chunk_id: str = ""
     kb_id: str
     kb_name: str
     doc_id: str
     source: str
     chunk_index: int
+    token_count: int = 0
+    metadata: dict[str, Any] = Field(default_factory=dict)
     content: str
     score: float
     vec_score: float = 0.0

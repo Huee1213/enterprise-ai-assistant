@@ -397,6 +397,10 @@ async def list_user_knowledge_bases(db: AsyncSession, user_id: str) -> list[dict
     public_kbs = (
         await db.execute(select(KnowledgeBase).where(KnowledgeBase.visibility == "public"))
     ).scalars().all()
+    dept_kbs = (
+        await db.execute(select(KnowledgeBase).where(KnowledgeBase.visibility == "department"))
+    ).scalars().all()
+    user_dept = (user.department or "默认部门").strip() or "默认部门"
 
     doc_counts_rows = (
         await db.execute(select(Document.kb_id, func.count(Document.id)).group_by(Document.kb_id))
@@ -412,6 +416,20 @@ async def list_user_knowledge_bases(db: AsyncSession, user_id: str) -> list[dict
             "role": role,
             "doc_count": doc_counts.get(kb.id, 0),
         }
+    for kb in dept_kbs:
+        allowed_depts = {
+            str(d).strip()
+            for d in (kb.allowed_departments if isinstance(kb.allowed_departments, list) else [])
+            if str(d).strip()
+        }
+        if kb.id not in entries and user_dept in allowed_depts:
+            entries[kb.id] = {
+                "kb_id": kb.id,
+                "kb_name": kb.name,
+                "visibility": kb.visibility,
+                "role": "department",
+                "doc_count": doc_counts.get(kb.id, 0),
+            }
     for kb in public_kbs:
         if kb.id not in entries:
             entries[kb.id] = {

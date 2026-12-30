@@ -204,6 +204,7 @@ function statusInfo(status: string) {
 
 function typeLabel(jobType: string) {
   if (jobType === 'doc_ingest') return '文档解析'
+  if (jobType === 'kb_reindex') return '知识库重索引'
   if (jobType === 'eval_run') return '批量评测'
   if (jobType === 'embedding_reindex') return '索引重建'
   return jobType
@@ -317,7 +318,7 @@ function openDetails(job: BackgroundJobItem) {
 function navigateTarget(job: BackgroundJobItem) {
   if (job.job_type === 'eval_run' && job.target_id) {
     void router.push({ path: '/evaluations', query: { run: job.target_id } })
-  } else if (job.job_type === 'doc_ingest') {
+  } else if (job.job_type === 'doc_ingest' || job.job_type === 'kb_reindex') {
     void router.push('/storage')
   } else if (job.job_type === 'embedding_reindex') {
     void router.push('/settings')
@@ -658,6 +659,7 @@ async function confirmBatchDelete() {
           <SelectContent>
             <SelectItem :value="ALL_VALUE">全部类型</SelectItem>
             <SelectItem value="doc_ingest">文档解析</SelectItem>
+            <SelectItem value="kb_reindex">知识库重索引</SelectItem>
             <SelectItem value="eval_run">批量评测</SelectItem>
             <SelectItem value="embedding_reindex">索引重建</SelectItem>
           </SelectContent>

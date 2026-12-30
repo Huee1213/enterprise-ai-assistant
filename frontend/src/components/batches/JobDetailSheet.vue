@@ -65,6 +65,7 @@ const statusBadge = computed(() => {
 const typeText = computed(() => {
   const t = props.job?.job_type
   if (t === 'doc_ingest') return '文档解析'
+  if (t === 'kb_reindex') return '知识库重索引'
   if (t === 'eval_run') return '批量评测'
   if (t === 'embedding_reindex') return '索引重建'
   return t || '-'
@@ -73,7 +74,7 @@ const typeText = computed(() => {
 const targetActionLabel = computed(() => {
   const t = props.job?.job_type
   if (t === 'eval_run') return '查看评测报告'
-  if (t === 'doc_ingest') return '前往知识库存储'
+  if (t === 'doc_ingest' || t === 'kb_reindex') return '前往知识库存储'
   if (t === 'embedding_reindex') return '前往模型设置'
   return ''
 })

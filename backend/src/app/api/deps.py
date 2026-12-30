@@ -114,6 +114,7 @@ async def get_current_user(
             "user_id": owner.id,
             "username": owner.username,
             "display_name": owner.display_name or owner.username,
+            "department": (owner.department or "默认部门").strip(),
             "role": owner.role,
             "is_super_admin": owner.role == "super_admin",
             "permissions": expand_permissions(
@@ -168,6 +169,7 @@ async def get_current_user(
         "user_id": user.id,
         "username": user.username,
         "display_name": user.display_name or user.username,
+        "department": (user.department or "默认部门").strip(),
         "role": user.role,
         "is_super_admin": user.role == "super_admin",
         "permissions": expand_permissions(user.permissions if isinstance(user.permissions, list) else []),

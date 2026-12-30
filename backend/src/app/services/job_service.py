@@ -108,6 +108,28 @@ async def _dispatch_job_execution(
             except Exception as exc:
                 # run_reindex_all already persists failed state; avoid propagating 500 on manual trigger/retry
                 logger.warning("reindex_job_failed_handled", job_id=job_id, error=str(exc)[:240])
+        elif job_type == "kb_reindex" and target_id:
+            from app.workers.tasks import run_reindex_kb
+
+            mode = "reembed"
+            preserve_manual = True
+            async with AsyncSessionLocal() as meta_db:
+                row = (
+                    await meta_db.execute(select(BackgroundJob).where(BackgroundJob.id == job_id))
+                ).scalar_one_or_none()
+                if row and isinstance(row.job_metadata, dict):
+                    mode = str(row.job_metadata.get("mode") or "reembed")
+                    preserve_manual = bool(row.job_metadata.get("preserve_manual_chunks", True))
+            try:
+                await run_reindex_kb(
+                    job_id,
+                    target_id,
+                    mode=mode,
+                    preserve_manual_chunks=preserve_manual,
+                    triggered_by=triggered_by,
+                )
+            except Exception as exc:
+                logger.warning("kb_reindex_job_failed_handled", job_id=job_id, error=str(exc)[:240])
         else:
             async with AsyncSessionLocal() as fix_db:
                 row = (
@@ -135,6 +157,20 @@ async def _dispatch_job_execution(
                 return
             if job_type == "embedding_reindex":
                 await reindex_all_documents_task.kiq(target_id or job_id, triggered_by)
+                return
+            if job_type == "kb_reindex" and target_id:
+                from app.workers.tasks import reindex_kb_task
+
+                mode = "reembed"
+                preserve_manual = True
+                async with AsyncSessionLocal() as meta_db:
+                    row = (
+                        await meta_db.execute(select(BackgroundJob).where(BackgroundJob.id == job_id))
+                    ).scalar_one_or_none()
+                    if row and isinstance(row.job_metadata, dict):
+                        mode = str(row.job_metadata.get("mode") or "reembed")
+                        preserve_manual = bool(row.job_metadata.get("preserve_manual_chunks", True))
+                await reindex_kb_task.kiq(job_id, target_id, mode, preserve_manual, triggered_by)
                 return
         except Exception as exc:
             logger.warning("job_taskiq_enqueue_fallback", job_id=job_id, error=str(exc)[:200])
