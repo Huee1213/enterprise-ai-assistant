@@ -64,10 +64,27 @@ const aiGenKbIds = ref<string[]>([])
 
 const runDialogOpen = ref(false)
 const runInitialDatasetId = ref('')
+const runInitialAgentId = ref('')
 const runCloneSource = ref<EvalRunItem | null>(null)
 
 const detailSheetOpen = ref(false)
 const detailCase = ref<EvalCaseResult | null>(null)
+
+watch(
+  () => route.query.agent_id,
+  (val) => {
+    if (typeof val === 'string' && val.trim()) {
+      runCloneSource.value = null
+      runInitialDatasetId.value = datasets.value[0]?.id ?? ''
+      runInitialAgentId.value = val.trim()
+      runDialogOpen.value = true
+      const nextQuery = { ...route.query }
+      delete nextQuery.agent_id
+      void router.replace({ query: nextQuery })
+    }
+  },
+  { immediate: true },
+)
 
 watch(
   () => route.query.run,
@@ -236,18 +253,21 @@ async function onDatasetChanged() {
 
 function openCreateRun() {
   runCloneSource.value = null
+  runInitialAgentId.value = ''
   runInitialDatasetId.value = datasets.value[0]?.id ?? ''
   runDialogOpen.value = true
 }
 
 function openRunFromDataset(ds: EvalDataset) {
   runCloneSource.value = null
+  runInitialAgentId.value = ''
   runInitialDatasetId.value = ds.id
   runDialogOpen.value = true
 }
 
 function openCloneRun(run: EvalRunItem) {
   runCloneSource.value = run
+  runInitialAgentId.value = ''
   runInitialDatasetId.value = run.dataset_id ?? ''
   runDialogOpen.value = true
 }
@@ -367,6 +387,7 @@ async function onRunsChanged() {
       v-model:open="runDialogOpen"
       :datasets="datasets"
       :initial-dataset-id="runInitialDatasetId"
+      :initial-agent-id="runInitialAgentId"
       :initial-run="runCloneSource"
       @created="onRunCreated"
     />

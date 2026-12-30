@@ -15,6 +15,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.agent import graph as agent_graph
 from app.agent.llm_factory import build_chat_model
 from app.api.deps import get_current_user
 from app.core.database import AsyncSessionLocal, get_db
@@ -22,6 +23,7 @@ from app.core.exceptions import BadRequestError, NotFoundError
 from app.models.platform import AgentProfile
 from app.schemas import OpenAIChatCompletionRequest, OpenAIChatMessage
 from app.services import (
+    agent_service,
     api_key_service,
     audit_service,
     config_service,
@@ -111,6 +113,7 @@ async def list_openai_models(
         }
     ]
 
+    await agent_service.ensure_default_agent(db)
     profiles = (
         await db.execute(
             select(AgentProfile)
@@ -119,6 +122,8 @@ async def list_openai_models(
         )
     ).scalars().all()
     for p in profiles:
+        if not agent_service.can_user_access_agent(p, current_user):
+            continue
         raw_models.append(
             {
                 "id": f"agent:{p.id}",
@@ -161,10 +166,13 @@ async def openai_chat_completions(
     requested_model = (body.model or "").strip() or default_model
 
     agent_profile: AgentProfile | None = None
+    agent_id_for_log: str | None = None
+    agent_name_for_log = ""
     effective_model = requested_model
     response_model = requested_model
     agent_system_prompt = ""
-    agent_kb_ids: list[str] | None = None
+    runtime_cfg = dict(cfg)
+    allowed_agent_kb_ids: list[str] = []
 
     if requested_model.startswith("agent:"):
         agent_id = requested_model[len("agent:") :].strip()
@@ -175,35 +183,78 @@ async def openai_chat_completions(
                 )
             )
         ).scalar_one_or_none()
-        if agent_profile is None:
-            raise NotFoundError(f"智能体 {agent_id} 不存在或已停用", code="AGENT_NOT_FOUND")
-        effective_model = agent_profile.model or default_model
+        if agent_profile is None or not agent_service.can_user_access_agent(
+            agent_profile, current_user
+        ):
+            raise NotFoundError(f"智能体 {agent_id} 不存在、已停用或无权访问", code="AGENT_NOT_FOUND")
+        runtime_cfg, allowed_agent_kb_ids, agent_meta = (
+            await agent_service.resolve_agent_runtime_config(
+                db,
+                cfg,
+                agent_profile,
+                current_user,
+                requested_kb_ids=body.kb_ids or None,
+                stateless_api=True,
+            )
+        )
+        effective_model = str(runtime_cfg.get("llm_model") or default_model)
         response_model = f"agent:{agent_profile.id}"
-        agent_system_prompt = agent_profile.system_prompt or ""
-        if isinstance(agent_profile.kb_ids, list) and agent_profile.kb_ids:
-            agent_kb_ids = [str(kid) for kid in agent_profile.kb_ids if kid]
+        agent_id_for_log = agent_profile.id
+        agent_name_for_log = str(agent_meta.get("agent_name") or agent_profile.name)
+        agent_system_prompt = str(runtime_cfg.get("system_prompt") or "")
         api_key_service.ensure_api_key_model_allowed(
             current_user, requested_model, effective_model
         )
     else:
         api_key_service.ensure_api_key_model_allowed(current_user, requested_model)
+        runtime_cfg["llm_model"] = effective_model
+
+    if body.temperature is not None:
+        runtime_cfg["llm_temperature"] = float(body.temperature)
+    if body.max_tokens is not None:
+        runtime_cfg["llm_max_tokens"] = int(body.max_tokens)
 
     # Extract latest user query for retrieval & telemetry preview
     last_user_query = ""
-    for msg in reversed(body.messages):
+    history_msgs: list[dict[str, str]] = []
+    last_user_idx = -1
+    for idx, msg in enumerate(body.messages):
         if (msg.role or "").lower() == "user":
+            last_user_idx = idx
             last_user_query = _extract_text(msg.content).strip()
-            break
     if not last_user_query:
         last_user_query = _extract_text(body.messages[-1].content).strip()
+    for idx, msg in enumerate(body.messages):
+        if idx == last_user_idx:
+            continue
+        role_l = (msg.role or "").lower()
+        if role_l in ("user", "assistant"):
+            history_msgs.append({"role": role_l, "content": _extract_text(msg.content)})
 
-    # Optional RAG grounding when mode != "direct"
+    has_live_llm = bool(str(runtime_cfg.get("llm_api_key") or "").strip()) or (
+        str(runtime_cfg.get("llm_provider") or "").lower() == "ollama"
+    )
+    use_agent_loop = bool(
+        agent_profile is not None
+        and has_live_llm
+        and body.mode != "direct"
+        and (
+            body.mode == "agent"
+            or bool(runtime_cfg.get("agent_allowed_tools"))
+            or bool(runtime_cfg.get("agent_mcp_ids"))
+        )
+    )
+
+    # Optional RAG grounding when mode != "direct" and not running full agent tool loop
     sources_out: list[dict[str, Any]] = []
     rag_context = ""
-    target_kb_ids = body.kb_ids if body.kb_ids else agent_kb_ids
-    if body.mode != "direct" and last_user_query:
-        allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
-            db, current_user, target_kb_ids or None, admin_bypass=False
+    if body.mode != "direct" and last_user_query and not use_agent_loop:
+        allowed_kb_ids = (
+            allowed_agent_kb_ids
+            if agent_profile is not None
+            else await retrieval_service.get_allowed_kb_ids(
+                db, current_user, body.kb_ids or None, admin_bypass=False
+            )
         )
         if allowed_kb_ids:
             hits = await retrieval_service.retrieve(
@@ -213,7 +264,8 @@ async def openai_chat_completions(
                 mode=(agent_profile.retrieval_mode if agent_profile else "keyword"),
                 top_k=min(8, int(agent_profile.top_k if agent_profile else 4)),
                 use_rerank=bool(agent_profile.use_rerank if agent_profile else False),
-                cfg=cfg,
+                rrf_k=int(agent_profile.rrf_k) if (agent_profile and agent_profile.rrf_k) else None,
+                cfg=runtime_cfg,
             )
             sources_out = [
                 {
@@ -234,19 +286,6 @@ async def openai_chat_completions(
 
     system_parts = [p for p in (agent_system_prompt.strip(), rag_context.strip()) if p]
     combined_system = "\n\n".join(system_parts)
-
-    runtime_cfg = dict(cfg)
-    runtime_cfg["llm_model"] = effective_model
-    if body.temperature is not None:
-        runtime_cfg["llm_temperature"] = float(body.temperature)
-    elif agent_profile is not None:
-        runtime_cfg["llm_temperature"] = float(agent_profile.temperature)
-    if body.max_tokens is not None:
-        runtime_cfg["llm_max_tokens"] = int(body.max_tokens)
-
-    has_live_llm = bool(str(runtime_cfg.get("llm_api_key") or "").strip()) or (
-        str(runtime_cfg.get("llm_provider") or "").lower() == "ollama"
-    )
     completion_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
     created_ts = int(time.time())
     lc_messages = _build_lc_messages(body.messages, extra_system=combined_system)
@@ -270,8 +309,44 @@ async def openai_chat_completions(
         answer = ""
         prompt_tokens = 0
         completion_tokens = 0
+        tool_calls_count = 0
+        extra_spans: list[dict[str, Any]] = []
         try:
-            if has_live_llm:
+            if use_agent_loop and agent_profile is not None:
+                summary: dict[str, Any] = {}
+                async for ev, data in agent_graph.stream_agent_turn(
+                    db,
+                    query=last_user_query,
+                    conversation_id=f"openai:{completion_id}",
+                    cfg=runtime_cfg,
+                    allowed_kb_ids=allowed_agent_kb_ids,
+                    memory_context="",
+                    recent_history=history_msgs[-8:],
+                    use_checkpointer_override=False,
+                    enable_hitl_override=False,
+                ):
+                    if ev == "_summary":
+                        summary = data
+                answer = str(summary.get("answer") or "")
+                raw_sources = summary.get("sources") or []
+                sources_out = [
+                    {
+                        "index": idx + 1,
+                        "source": h.get("source", ""),
+                        "kb_name": h.get("kb_name", ""),
+                        "chunk_index": h.get("chunk_index", 0),
+                        "score": round(float(h.get("score") or h.get("lex_score") or 0.0), 3),
+                        "content": h.get("content", ""),
+                    }
+                    for idx, h in enumerate(raw_sources)
+                    if isinstance(h, dict)
+                ]
+                extra_spans = list(summary.get("steps") or [])
+                u = summary.get("usage") or {}
+                prompt_tokens = int(u.get("prompt_tokens") or 0)
+                completion_tokens = int(u.get("completion_tokens") or 0)
+                tool_calls_count = int(u.get("tool_calls_count") or 0)
+            elif has_live_llm:
                 llm = build_chat_model(runtime_cfg, streaming=False)
                 resp = await llm.ainvoke(lc_messages)
                 answer = _extract_message_content(resp.content)
@@ -296,6 +371,7 @@ async def openai_chat_completions(
             user_id=user_id,
             username=current_user.get("username", ""),
             conversation_id=None,
+            agent_id=agent_id_for_log,
             prompt_id=None,
             api_key_id=current_user.get("api_key_id"),
             mode="openai",
@@ -306,6 +382,7 @@ async def openai_chat_completions(
             total_tokens=total_tokens,
             ttft_ms=latency_ms,
             latency_ms=latency_ms,
+            tool_calls_count=tool_calls_count,
             status="error" if error_msg else "ok",
             error_message=error_msg,
             query_preview=last_user_query[:280],
@@ -313,6 +390,8 @@ async def openai_chat_completions(
             trace_detail={
                 "endpoint": "/api/v1/openai/chat/completions",
                 "requested_model": response_model,
+                "agent_id": agent_id_for_log,
+                "agent_name": agent_name_for_log,
                 "mode": body.mode,
                 "sources_count": len(sources_out),
                 "sources": [
@@ -325,7 +404,9 @@ async def openai_chat_completions(
                     }
                     for s in sources_out
                 ],
-                "spans": [
+                "spans": extra_spans
+                if extra_spans
+                else [
                     *(
                         [
                             {
@@ -384,11 +465,14 @@ async def openai_chat_completions(
     include_usage = bool((body.stream_options or {}).get("include_usage", True))
 
     async def _stream_gen() -> AsyncGenerator[str, None]:
+        nonlocal sources_out
         t0 = time.perf_counter()
         ttft_ms = 0
         answer_parts: list[str] = []
         prompt_tokens = 0
         completion_tokens = 0
+        tool_calls_count = 0
+        extra_spans: list[dict[str, Any]] = []
         error_msg = ""
 
         role_chunk = {
@@ -407,7 +491,64 @@ async def openai_chat_completions(
         yield f"data: {json.dumps(role_chunk, ensure_ascii=False)}\n\n"
 
         try:
-            if has_live_llm:
+            if use_agent_loop and agent_profile is not None:
+                async with AsyncSessionLocal() as stream_db:
+                    summary: dict[str, Any] = {}
+                    async for ev, ev_data in agent_graph.stream_agent_turn(
+                        stream_db,
+                        query=last_user_query,
+                        conversation_id=f"openai:{completion_id}",
+                        cfg=runtime_cfg,
+                        allowed_kb_ids=allowed_agent_kb_ids,
+                        memory_context="",
+                        recent_history=history_msgs[-8:],
+                        use_checkpointer_override=False,
+                        enable_hitl_override=False,
+                    ):
+                        if ev == "token":
+                            piece = str(ev_data or "")
+                            if piece:
+                                if not ttft_ms:
+                                    ttft_ms = int((time.perf_counter() - t0) * 1000)
+                                answer_parts.append(piece)
+                                data = {
+                                    "id": completion_id,
+                                    "object": "chat.completion.chunk",
+                                    "created": created_ts,
+                                    "model": response_model,
+                                    "choices": [
+                                        {
+                                            "index": 0,
+                                            "delta": {"content": piece},
+                                            "finish_reason": None,
+                                        }
+                                    ],
+                                }
+                                yield f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
+                        elif ev == "_summary":
+                            summary = ev_data
+                    raw_sources = summary.get("sources") or []
+                    if raw_sources:
+                        sources_out = [
+                            {
+                                "index": idx + 1,
+                                "source": h.get("source", ""),
+                                "kb_name": h.get("kb_name", ""),
+                                "chunk_index": h.get("chunk_index", 0),
+                                "score": round(
+                                    float(h.get("score") or h.get("lex_score") or 0.0), 3
+                                ),
+                                "content": h.get("content", ""),
+                            }
+                            for idx, h in enumerate(raw_sources)
+                            if isinstance(h, dict)
+                        ]
+                    extra_spans = list(summary.get("steps") or [])
+                    u = summary.get("usage") or {}
+                    prompt_tokens = int(u.get("prompt_tokens") or 0)
+                    completion_tokens = int(u.get("completion_tokens") or 0)
+                    tool_calls_count = int(u.get("tool_calls_count") or 0)
+            elif has_live_llm:
                 llm = build_chat_model(runtime_cfg, streaming=True)
                 async for chunk in llm.astream(lc_messages):
                     piece = _extract_message_content(chunk.content)
@@ -502,6 +643,7 @@ async def openai_chat_completions(
                 user_id=user_id,
                 username=current_user.get("username", ""),
                 conversation_id=None,
+                agent_id=agent_id_for_log,
                 prompt_id=None,
                 api_key_id=current_user.get("api_key_id"),
                 mode="openai",
@@ -512,6 +654,7 @@ async def openai_chat_completions(
                 total_tokens=total_tokens,
                 ttft_ms=ttft_ms,
                 latency_ms=latency_ms,
+                tool_calls_count=tool_calls_count,
                 status="error" if error_msg else "ok",
                 error_message=error_msg,
                 query_preview=last_user_query[:280],
@@ -519,6 +662,8 @@ async def openai_chat_completions(
                 trace_detail={
                     "endpoint": "/api/v1/openai/chat/completions",
                     "requested_model": response_model,
+                    "agent_id": agent_id_for_log,
+                    "agent_name": agent_name_for_log,
                     "mode": body.mode,
                     "stream": True,
                     "sources_count": len(sources_out),
@@ -532,7 +677,9 @@ async def openai_chat_completions(
                         }
                         for s in sources_out
                     ],
-                    "spans": [
+                    "spans": extra_spans
+                    if extra_spans
+                    else [
                         *(
                             [
                                 {

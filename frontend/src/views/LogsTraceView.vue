@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import {
   Activity,
+  Bot,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -77,6 +78,7 @@ const traceMinLatencyMs = ref<number>(0)
 const traceHasToolsOnly = ref(false)
 const traceSortBy = ref<string>('created_at')
 const traceApiKeyId = ref('')
+const traceAgentId = ref('')
 const traceRequestId = ref('')
 const traceUsername = ref('')
 const tracePage = ref(1)
@@ -191,6 +193,11 @@ function syncFromRoute() {
     traceSource.value = 'api_key'
     activeTab.value = 'traces'
   }
+  const agentVal = typeof route.query.agent_id === 'string' ? route.query.agent_id.trim() : ''
+  traceAgentId.value = agentVal
+  if (agentVal) {
+    activeTab.value = 'traces'
+  }
   const reqVal = typeof route.query.request_id === 'string' ? route.query.request_id.trim() : ''
   if (reqVal) {
     traceRequestId.value = reqVal
@@ -232,6 +239,7 @@ watch(
   () => [
     route.query.tab,
     route.query.api_key_id,
+    route.query.agent_id,
     route.query.request_id,
     route.query.username,
     route.query.model,
@@ -319,6 +327,7 @@ const traceParams = computed(() => ({
   model: traceModel.value === ALL_VALUE ? '' : traceModel.value,
   username: traceUsername.value,
   api_key_id: traceApiKeyId.value,
+  agent_id: traceAgentId.value || undefined,
   source: traceSource.value,
   request_id: traceRequestId.value,
   days: traceDays.value > 0 ? traceDays.value : undefined,
@@ -453,6 +462,12 @@ function clearApiKeyFilter() {
   updateRouteQuery({ api_key_id: undefined })
 }
 
+function clearAgentFilter() {
+  traceAgentId.value = ''
+  tracePage.value = 1
+  updateRouteQuery({ agent_id: undefined })
+}
+
 function clearRequestIdFilter() {
   traceRequestId.value = ''
   auditRequestId.value = ''
@@ -481,6 +496,7 @@ const hasActiveTraceFilter = computed(
     traceHasToolsOnly.value ||
     traceSortBy.value !== 'created_at' ||
     Boolean(traceApiKeyId.value) ||
+    Boolean(traceAgentId.value) ||
     Boolean(traceRequestId.value) ||
     Boolean(traceUsername.value),
 )
@@ -501,11 +517,13 @@ function resetTraceFilters() {
   traceHasToolsOnly.value = false
   traceSortBy.value = 'created_at'
   traceApiKeyId.value = ''
+  traceAgentId.value = ''
   traceRequestId.value = ''
   traceUsername.value = ''
   tracePage.value = 1
   updateRouteQuery({
     api_key_id: undefined,
+    agent_id: undefined,
     request_id: undefined,
     username: undefined,
   })
@@ -600,6 +618,13 @@ function handleFilterByApiKey(apiKeyId: string) {
   updateRouteQuery({ tab: 'traces', api_key_id: apiKeyId })
 }
 
+function handleFilterByAgent(agentId: string) {
+  traceAgentId.value = agentId
+  tracePage.value = 1
+  activeTab.value = 'traces'
+  updateRouteQuery({ tab: 'traces', agent_id: agentId })
+}
+
 function handleFilterByRequestId(requestId: string) {
   traceRequestId.value = requestId
   auditRequestId.value = requestId
@@ -663,6 +688,7 @@ async function handleExport(fmt: 'csv' | 'jsonl') {
         model: traceModel.value === ALL_VALUE ? '' : traceModel.value,
         username: traceUsername.value,
         api_key_id: traceApiKeyId.value,
+        agent_id: traceAgentId.value || undefined,
         source: traceSource.value,
         request_id: traceRequestId.value,
         days: traceDays.value > 0 ? traceDays.value : undefined,
@@ -1083,9 +1109,25 @@ function detailSummary(detail: Record<string, unknown>): string {
 
             <!-- Active Context Pills -->
             <div
-              v-if="traceApiKeyId || traceRequestId || traceUsername"
+              v-if="traceApiKeyId || traceAgentId || traceRequestId || traceUsername"
               class="flex flex-wrap items-center gap-1.5"
             >
+              <div
+                v-if="traceAgentId"
+                class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-pill px-2.5 py-1 text-[11px]"
+              >
+                <Bot class="size-3 text-muted-foreground" />
+                <span class="font-mono">Agent: {{ traceAgentId.slice(0, 8) }}...</span>
+                <Button
+                  variant="ghost"
+                  size="icon-xs"
+                  class="size-4 p-0"
+                  aria-label="清除智能体筛选"
+                  @click="clearAgentFilter"
+                >
+                  <X class="size-3" />
+                </Button>
+              </div>
               <div
                 v-if="traceApiKeyId"
                 class="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-pill px-2.5 py-1 text-[11px]"
@@ -1170,6 +1212,13 @@ function detailSummary(detail: Record<string, unknown>): string {
                       <span>· {{ formatDateTime(tr.timestamp) }}</span>
                       <span class="rounded-full bg-surface-pill px-1.5 py-0 font-sans text-[10px]">
                         {{ modeLabelMap.get(tr.mode) || tr.mode }}
+                      </span>
+                      <span
+                        v-if="tr.agent_name"
+                        class="inline-flex items-center gap-0.5 rounded-full bg-surface-pill px-1.5 py-0 font-sans text-[10px] text-foreground"
+                      >
+                        <Bot class="size-2.5" />
+                        {{ tr.agent_name }}
                       </span>
                       <span
                         v-if="tr.tool_calls_count > 0"
@@ -1563,6 +1612,7 @@ function detailSummary(detail: Record<string, unknown>): string {
       @select-trace="openTraceSheet"
       @filter-by-user="handleFilterByUser"
       @filter-by-api-key="handleFilterByApiKey"
+      @filter-by-agent="handleFilterByAgent"
       @filter-by-request-id="handleFilterByRequestId"
       @open-eval-dialog="handleOpenEvalDialog"
     />

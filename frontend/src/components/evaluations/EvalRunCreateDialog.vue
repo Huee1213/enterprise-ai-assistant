@@ -43,6 +43,7 @@ const props = defineProps<{
   open: boolean
   datasets: EvalDataset[]
   initialDatasetId?: string
+  initialAgentId?: string
   initialRun?: EvalRunItem | null
 }>()
 
@@ -169,6 +170,15 @@ watch(
     if (preferredDs?.default_kb_ids?.length) {
       sideB.kb_ids = [...preferredDs.default_kb_ids]
       sideB.retrieval_mode = 'hybrid'
+    }
+    if (props.initialAgentId) {
+      sideB.target_type = 'agent'
+      onAgentSelected(sideB, props.initialAgentId)
+      const ag = agents.value.find((a) => a.id === props.initialAgentId)
+      if (ag) {
+        sideB.label = `候选 · ${ag.name}`
+        runName.value = `${ag.name.slice(0, 18)} 回归评测`
+      }
     }
     judgeModel.value = ''
     passThreshold.value = 80

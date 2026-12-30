@@ -28,6 +28,12 @@ class ConversationFolder(Base):
     is_pinned: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     default_mode: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    default_agent_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("agent_profiles.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     default_kb_ids: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     system_prompt: Mapped[str] = mapped_column(Text, default="", nullable=False)
     created_at: Mapped[datetime] = mapped_column(
@@ -48,6 +54,12 @@ class Conversation(Base):
     folder_id: Mapped[str | None] = mapped_column(
         String(36),
         ForeignKey("conversation_folders.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    agent_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("agent_profiles.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )

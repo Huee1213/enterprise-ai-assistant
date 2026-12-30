@@ -43,6 +43,7 @@ export const useChatStore = defineStore('chat', () => {
   const streamingMessageId = ref<string | null>(null)
   const useAgentMode = ref(true)
   const selectedKbIds = ref<string[]>([])
+  const selectedAgentId = ref<string | null>(null)
   const loadingHistory = ref(false)
 
   let currentAbortController: AbortController | null = null
@@ -76,6 +77,9 @@ export const useChatStore = defineStore('chat', () => {
     if (Array.isArray(conv.kb_ids)) {
       selectedKbIds.value = [...conv.kb_ids]
     }
+    if (conv.agent_id !== undefined) {
+      selectedAgentId.value = conv.agent_id ?? null
+    }
   }
 
   function updateMessageById(
@@ -105,6 +109,7 @@ export const useChatStore = defineStore('chat', () => {
       messages: [],
       mode: useAgentMode.value ? 'agent' : 'rag',
       kb_ids: [...selectedKbIds.value],
+      agent_id: selectedAgentId.value,
       folder_id: null,
       is_pinned: false,
       is_archived: false,
@@ -126,6 +131,7 @@ export const useChatStore = defineStore('chat', () => {
         if (sc.title) existing.title = sc.title
         if (sc.mode) existing.mode = sc.mode
         if (Array.isArray(sc.kb_ids)) existing.kb_ids = sc.kb_ids
+        if (sc.agent_id !== undefined) existing.agent_id = sc.agent_id
         if (sc.folder_id !== undefined) existing.folder_id = sc.folder_id
         if (sc.prompt_id !== undefined) existing.prompt_id = sc.prompt_id
         if (sc.is_pinned !== undefined) existing.is_pinned = Boolean(sc.is_pinned)
@@ -137,6 +143,7 @@ export const useChatStore = defineStore('chat', () => {
           id: sc.conversation_id,
           folder_id: sc.folder_id ?? null,
           prompt_id: sc.prompt_id ?? null,
+          agent_id: sc.agent_id ?? null,
           title: sc.title || '新对话',
           messages: [],
           mode: sc.mode,
@@ -191,6 +198,7 @@ export const useChatStore = defineStore('chat', () => {
     activeConversationId.value = null
     archivedCount.value = 0
     selectedKbIds.value = []
+    selectedAgentId.value = null
     loadingHistory.value = false
   }
 
@@ -351,6 +359,10 @@ export const useChatStore = defineStore('chat', () => {
     selectedKbIds.value = []
   }
 
+  function setSelectedAgent(agentId: string | null) {
+    selectedAgentId.value = agentId
+  }
+
   function finalizeStream(convId?: string, assistantMsgId?: string, stopped = false) {
     isStreaming.value = false
     streamingConversationId.value = null
@@ -427,6 +439,13 @@ export const useChatStore = defineStore('chat', () => {
       if (ev.event === 'meta') {
         if (ev.data?.model) {
           updateMessageById(convId, assistantMsgId, () => ({ model: String(ev.data.model) }))
+        }
+        if (typeof ev.data?.agent_id === 'string' && ev.data.agent_id) {
+          const target = findConversation(convId)
+          if (target) target.agent_id = ev.data.agent_id
+          if (activeConversationId.value === convId) {
+            selectedAgentId.value = ev.data.agent_id
+          }
         }
       } else if (ev.event === 'token') {
         accumulatedContent += String(ev.data ?? '')
@@ -545,6 +564,7 @@ export const useChatStore = defineStore('chat', () => {
 
       const convId = conv.id
       const isFirst = conv.messages.length === 0 && !skipTitle
+      const effectiveAgentId = conv.agent_id ?? selectedAgentId.value
       const userMsg = addMessageToConversation(convId, {
         role: 'user',
         content,
@@ -591,6 +611,7 @@ export const useChatStore = defineStore('chat', () => {
           conversation_id: convId,
           mode: useAgentMode.value ? 'agent' : 'rag',
           kb_ids: [...selectedKbIds.value],
+          ...(effectiveAgentId ? { agent_id: effectiveAgentId } : {}),
           ...(attachments?.length ? { attachment_ids: attachments.map((a) => a.id) } : {}),
           ...(conv.folder_id ? { folder_id: conv.folder_id } : {}),
           ...(conv.prompt_id ? { prompt_id: conv.prompt_id } : {}),
@@ -648,6 +669,7 @@ export const useChatStore = defineStore('chat', () => {
     conv.title = updated.title || conv.title
     conv.folder_id = updated.folder_id ?? null
     conv.prompt_id = updated.prompt_id ?? null
+    if (updated.agent_id !== undefined) conv.agent_id = updated.agent_id
     if (updated.mode === 'agent' || updated.mode === 'rag') conv.mode = updated.mode
     if (Array.isArray(updated.kb_ids)) conv.kb_ids = updated.kb_ids
     if (updated.is_pinned !== undefined) conv.is_pinned = Boolean(updated.is_pinned)
@@ -660,13 +682,17 @@ export const useChatStore = defineStore('chat', () => {
   async function createNewConversation(opts?: {
     title?: string
     folder_id?: string | null
+    agent_id?: string | null
     create_artifact?: boolean
     inheritFolderDefaults?: boolean
   }): Promise<string> {
     const inherit = Boolean(opts?.inheritFolderDefaults && opts?.folder_id)
+    const explicitAgentId =
+      opts?.agent_id !== undefined ? opts.agent_id : inherit ? undefined : selectedAgentId.value
     const created = await createConversationApi({
       title: opts?.title ?? '新对话',
       folder_id: opts?.folder_id ?? null,
+      ...(explicitAgentId ? { agent_id: explicitAgentId } : {}),
       ...(inherit
         ? {}
         : {
@@ -679,6 +705,7 @@ export const useChatStore = defineStore('chat', () => {
       id: created.conversation_id,
       folder_id: created.folder_id ?? null,
       prompt_id: created.prompt_id ?? null,
+      agent_id: created.agent_id ?? explicitAgentId ?? null,
       title: created.title || '新对话',
       messages: [],
       mode: created.mode ?? (useAgentMode.value ? 'agent' : 'rag'),
@@ -705,6 +732,15 @@ export const useChatStore = defineStore('chat', () => {
       syncComposerFromConversation(conv)
     }
     return conv.id
+  }
+
+  async function switchConversationAgent(convId: string, agentId: string | null) {
+    selectedAgentId.value = agentId
+    const updated = await updateConversationMeta(convId, { agent_id: agentId })
+    const target = findConversation(convId)
+    if (target) {
+      applyServerSummary(target, updated)
+    }
   }
 
   async function renameConversation(id: string, title: string) {
@@ -874,6 +910,7 @@ export const useChatStore = defineStore('chat', () => {
     streamingMessageId,
     useAgentMode,
     selectedKbIds,
+    selectedAgentId,
     loadingHistory,
     createConversation,
     createNewConversation,
@@ -882,6 +919,7 @@ export const useChatStore = defineStore('chat', () => {
     renameConversation,
     regenerateTitle,
     moveConversation,
+    switchConversationAgent,
     togglePinConversation,
     archiveConversation,
     unarchiveConversation,
@@ -897,6 +935,7 @@ export const useChatStore = defineStore('chat', () => {
     resendEdit,
     toggleAgentMode,
     setAgentMode,
+    setSelectedAgent,
     toggleKbSelection,
     clearSelectedKbs,
     deleteMessages,

@@ -14,6 +14,7 @@ from app.models.config import McpServer, SystemConfig
 from app.models.knowledge import Document, DocumentChunk, KBMember, KnowledgeBase
 from app.models.platform import (
     AgentProfile,
+    AgentVersion,
     ApiKey,
     BackgroundJob,
     DepartmentQuota,
@@ -28,6 +29,7 @@ from app.models.user import User, UserSession
 
 __all__ = [
     "AgentProfile",
+    "AgentVersion",
     "ApiKey",
     "Artifact",
     "ArtifactVersion",

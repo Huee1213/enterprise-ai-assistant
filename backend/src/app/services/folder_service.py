@@ -106,10 +106,13 @@ def _normalize_kb_ids(raw: list[str] | None) -> list[str]:
 def serialize_folder(
     f: ConversationFolder,
     stats: dict[str, Any] | None = None,
+    *,
+    agent_name_map: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     s = stats or {}
     system_prompt = f.system_prompt or ""
     latest_dt: datetime | None = s.get("latest_activity_at")
+    def_agent_id = getattr(f, "default_agent_id", None)
     return {
         "id": f.id,
         "name": f.name,
@@ -119,6 +122,10 @@ def serialize_folder(
         "is_pinned": bool(f.is_pinned),
         "sort_order": int(f.sort_order or 0),
         "default_mode": f.default_mode,
+        "default_agent_id": def_agent_id,
+        "default_agent_name": (agent_name_map or {}).get(def_agent_id or "", "")
+        if def_agent_id
+        else "",
         "default_kb_ids": list(f.default_kb_ids) if isinstance(f.default_kb_ids, list) else [],
         "system_prompt": system_prompt,
         "has_instructions": bool(system_prompt.strip()),
@@ -194,6 +201,27 @@ async def get_folder(
     ).scalar_one_or_none()
 
 
+async def _load_agent_name_map(
+    db: AsyncSession, agent_ids: list[str]
+) -> dict[str, str]:
+    clean = [aid for aid in {str(x).strip() for x in agent_ids if x} if aid]
+    if not clean:
+        return {}
+    from app.models.platform import AgentProfile
+
+    rows = (
+        await db.execute(select(AgentProfile.id, AgentProfile.name).where(AgentProfile.id.in_(clean)))
+    ).all()
+    return {str(aid): str(aname) for aid, aname in rows}
+
+
+def _normalize_agent_id(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    clean = str(raw).strip()
+    return clean or None
+
+
 async def list_folders(db: AsyncSession, user_id: str) -> list[dict[str, Any]]:
     rows = (
         await db.execute(
@@ -207,7 +235,10 @@ async def list_folders(db: AsyncSession, user_id: str) -> list[dict[str, Any]]:
         )
     ).scalars().all()
     stats_map = await _load_folder_stats_map(db, user_id, [f.id for f in rows])
-    return [serialize_folder(f, stats_map.get(f.id)) for f in rows]
+    agent_map = await _load_agent_name_map(
+        db, [str(f.default_agent_id) for f in rows if getattr(f, "default_agent_id", None)]
+    )
+    return [serialize_folder(f, stats_map.get(f.id), agent_name_map=agent_map) for f in rows]
 
 
 async def create_folder(
@@ -221,6 +252,7 @@ async def create_folder(
     is_pinned: bool = False,
     sort_order: int | None = None,
     default_mode: str | None = None,
+    default_agent_id: str | None = None,
     default_kb_ids: list[str] | None = None,
     system_prompt: str = "",
 ) -> dict[str, Any]:
@@ -228,6 +260,7 @@ async def create_folder(
     clean_icon = _normalize_icon(icon)
     clean_color = _normalize_color(color)
     clean_mode = _normalize_default_mode(default_mode)
+    clean_agent_id = _normalize_agent_id(default_agent_id)
     clean_kb_ids = _normalize_kb_ids(default_kb_ids)
     clean_desc = (description or "").strip()[:500]
     clean_prompt = (system_prompt or "").strip()[:4000]
@@ -254,13 +287,15 @@ async def create_folder(
         is_pinned=bool(is_pinned),
         sort_order=resolved_order,
         default_mode=clean_mode,
+        default_agent_id=clean_agent_id,
         default_kb_ids=clean_kb_ids,
         system_prompt=clean_prompt,
     )
     db.add(folder)
     await db.commit()
     await db.refresh(folder)
-    return serialize_folder(folder)
+    agent_map = await _load_agent_name_map(db, [clean_agent_id] if clean_agent_id else [])
+    return serialize_folder(folder, agent_name_map=agent_map)
 
 
 async def update_folder(
@@ -288,6 +323,8 @@ async def update_folder(
         folder.sort_order = int(updates["sort_order"])
     if "default_mode" in updates:
         folder.default_mode = _normalize_default_mode(updates["default_mode"])
+    if "default_agent_id" in updates:
+        folder.default_agent_id = _normalize_agent_id(updates["default_agent_id"])
     if "default_kb_ids" in updates:
         raw_kbs = updates["default_kb_ids"]
         folder.default_kb_ids = _normalize_kb_ids(raw_kbs if isinstance(raw_kbs, list) else [])
@@ -298,7 +335,9 @@ async def update_folder(
     await db.commit()
     await db.refresh(folder)
     stats_map = await _load_folder_stats_map(db, user_id, [folder.id])
-    return serialize_folder(folder, stats_map.get(folder.id))
+    def_aid = getattr(folder, "default_agent_id", None)
+    agent_map = await _load_agent_name_map(db, [str(def_aid)] if def_aid else [])
+    return serialize_folder(folder, stats_map.get(folder.id), agent_name_map=agent_map)
 
 
 async def reorder_folders(

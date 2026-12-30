@@ -93,25 +93,40 @@ class AgentProfile(Base):
     name: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     role_label: Mapped[str] = mapped_column(String(80), default="Custom", nullable=False)
     description: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    icon: Mapped[str] = mapped_column(String(40), default="bot", nullable=False)
+    color: Mapped[str] = mapped_column(String(24), default="neutral", nullable=False)
+    category: Mapped[str] = mapped_column(String(60), default="通用助手", nullable=False)
+    tags: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     model: Mapped[str] = mapped_column(String(120), default="gpt-4.1", nullable=False)
     temperature: Mapped[float] = mapped_column(Float, default=0.4, nullable=False)
+    max_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_rounds: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
     retrieval_mode: Mapped[str] = mapped_column(String(20), default="hybrid", nullable=False)
     top_k: Mapped[int] = mapped_column(Integer, default=6, nullable=False)
     vector_weight: Mapped[float] = mapped_column(Float, default=0.65, nullable=False)
     rrf_k: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    score_threshold: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     use_rerank: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     rerank_model: Mapped[str] = mapped_column(
         String(120), default="bge-reranker-v2-m3", nullable=False
     )
     system_prompt: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    strict_citation: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    welcome_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    starter_prompts: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
+    prompt_template_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("prompt_templates.id", ondelete="SET NULL"), nullable=True
+    )
     kb_ids: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     mcp_ids: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     tools: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     hitl_tools: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
-    visibility: Mapped[str] = mapped_column(String(80), default="全员默认", nullable=False)
+    visibility: Mapped[str] = mapped_column(String(80), default="public", nullable=False)
+    allowed_departments: Mapped[list] = mapped_column(JSONBType, default=list, nullable=False)
     require_hitl: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="active", nullable=False)
+    current_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_by: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -122,6 +137,28 @@ class AgentProfile(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow, server_default=func.now()
     )
+
+
+class AgentVersion(Base):
+    __tablename__ = "agent_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    agent_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_profiles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(20), default="published", nullable=False)
+    author_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    author_name: Mapped[str] = mapped_column(String(100), default="", nullable=False)
+    note: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+    snapshot: Mapped[dict] = mapped_column(JSONBType, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now()
+    )
+
 
 
 class ApiKey(Base):

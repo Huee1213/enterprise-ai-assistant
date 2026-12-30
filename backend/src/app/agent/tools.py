@@ -22,8 +22,24 @@ def build_builtin_tools(
     captured_sources: list[dict[str, Any]],
 ) -> list[BaseTool]:
     tools: list[BaseTool] = []
+    strict_tools = bool(cfg.get("agent_tools_strict"))
+    raw_allowed = cfg.get("agent_allowed_tools")
+    allowed_set = (
+        {str(t).strip() for t in raw_allowed if str(t).strip()}
+        if strict_tools and isinstance(raw_allowed, (list, set, tuple))
+        else None
+    )
+    exclude_hitl = bool(cfg.get("exclude_hitl_tools"))
+    hitl_set = {str(t).strip() for t in (cfg.get("agent_hitl_tools") or []) if str(t).strip()}
 
-    if cfg.get("enable_knowledge_search", True):
+    def _is_enabled(tool_name: str, global_key: str) -> bool:
+        if not cfg.get(global_key, True):
+            return False
+        if allowed_set is not None and tool_name not in allowed_set:
+            return False
+        return not (exclude_hitl and tool_name in hitl_set)
+
+    if _is_enabled("knowledge_search", "enable_knowledge_search"):
 
         @tool("knowledge_search")
         async def knowledge_search(query: str) -> str:
@@ -35,6 +51,8 @@ def build_builtin_tools(
                     db,
                     query=query,
                     allowed_kb_ids=allowed_kb_ids,
+                    use_rerank=bool(cfg.get("use_rerank", True)),
+                    rrf_k=int(cfg.get("rrf_k") or 60) if cfg.get("rrf_k") else None,
                     cfg=cfg,
                 )
             if not hits:
@@ -50,7 +68,7 @@ def build_builtin_tools(
 
         tools.append(knowledge_search)
 
-    if cfg.get("enable_web_search", True):
+    if _is_enabled("web_search", "enable_web_search"):
 
         @tool("web_search")
         async def web_search(query: str) -> str:
@@ -78,7 +96,7 @@ def build_builtin_tools(
 
         tools.append(web_search)
 
-    if cfg.get("enable_summarize", True):
+    if _is_enabled("summarize_text", "enable_summarize"):
 
         @tool("summarize_text")
         async def summarize_text(text: str) -> str:
@@ -98,7 +116,7 @@ def build_builtin_tools(
 
         tools.append(summarize_text)
 
-    if cfg.get("enable_time_tool", True):
+    if _is_enabled("get_current_time", "enable_time_tool"):
 
         @tool("get_current_time")
         def get_current_time() -> str:

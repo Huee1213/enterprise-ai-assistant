@@ -72,6 +72,7 @@ export interface Source {
   rrf_score?: number
   rerank_score?: number | null
   match_type?: string
+  index?: number
 }
 
 export interface AgentStep {
@@ -93,6 +94,7 @@ export interface Conversation {
   mode?: 'agent' | 'rag'
   kb_ids?: string[]
   folder_id?: string | null
+  agent_id?: string | null
   prompt_id?: string | null
   is_pinned?: boolean
   is_archived?: boolean
@@ -110,6 +112,7 @@ export interface ChatRequest {
   kb_ids?: string[]
   attachment_ids?: string[]
   folder_id?: string | null
+  agent_id?: string | null
   prompt_id?: string | null
 }
 
@@ -131,6 +134,7 @@ export interface ChatSuggestion {
 export interface ConversationSummaryItem {
   conversation_id: string
   folder_id?: string | null
+  agent_id?: string | null
   prompt_id?: string | null
   title: string
   mode?: 'agent' | 'rag'
@@ -168,6 +172,7 @@ export interface SSEEvent {
     | 'reasoning'
     | 'usage'
     | 'approval_required'
+    | 'trace_id'
     | 'done'
     | 'error'
     | 'saved_msg_ids'
@@ -935,6 +940,7 @@ export interface FolderUpsertPayload {
   is_pinned?: boolean
   sort_order?: number
   default_mode?: 'agent' | 'rag' | null
+  default_agent_id?: string | null
   default_kb_ids?: string[]
   system_prompt?: string
 }
@@ -948,6 +954,8 @@ export interface ConversationFolder {
   is_pinned?: boolean
   sort_order: number
   default_mode?: 'agent' | 'rag' | null
+  default_agent_id?: string | null
+  default_agent_name?: string
   default_kb_ids?: string[]
   system_prompt?: string
   has_instructions?: boolean
@@ -1052,31 +1060,208 @@ export interface PromptOptimizeResult {
   optimized_system_message: string
 }
 
+export type AgentIconKey =
+  | 'bot'
+  | 'sparkles'
+  | 'book-open'
+  | 'code'
+  | 'shield'
+  | 'database'
+  | 'briefcase'
+  | 'cpu'
+  | 'globe'
+  | 'scale'
+  | 'wrench'
+  | 'compass'
+
+export type AgentColorKey = 'neutral' | 'stone' | 'emerald' | 'sky' | 'amber' | 'violet' | 'rose'
+export type AgentStatus = 'active' | 'draft' | 'disabled'
+export type AgentVisibility = 'public' | 'department' | 'private'
+
 export interface AgentProfile {
   id: string
   name: string
   role_label: string
   description: string
+  icon?: AgentIconKey | string
+  color?: AgentColorKey | string
+  category?: string
+  tags?: string[]
   model: string
   temperature: number
+  max_tokens?: number | null
   max_rounds: number
   retrieval_mode: 'hybrid' | 'vector' | 'keyword' | string
   top_k: number
   rrf_k: number
   vector_weight?: number
+  score_threshold?: number
   use_rerank: boolean
   rerank_model?: string
   system_prompt: string
+  strict_citation?: boolean
+  welcome_message?: string
+  starter_prompts?: string[]
+  prompt_template_id?: string | null
   kb_ids: string[]
+  kb_names?: string[]
   mcp_ids: string[]
+  mcp_names?: string[]
   tools?: string[]
   hitl_tools?: string[]
-  visibility?: string
+  visibility?: AgentVisibility | string
+  visibility_label?: string
+  allowed_departments?: string[]
   require_hitl: boolean
-  status: 'active' | 'draft' | string
+  status: AgentStatus | string
+  status_label?: string
+  current_version?: number
+  version_count?: number
+  published_at?: string | null
   is_default: boolean
+  created_by?: string | null
+  calls_7d?: number
+  tokens_7d?: number
+  avg_latency_ms_7d?: number
   created_at: string
   updated_at: string
+}
+
+export interface AgentVersionItem {
+  id: number
+  agent_id: string
+  version: number
+  status: string
+  author_id?: string | null
+  author_name: string
+  note: string
+  snapshot: Record<string, unknown>
+  summary: {
+    model: string
+    temperature?: number
+    kb_count: number
+    mcp_count: number
+    tool_count: number
+    hitl_count: number
+  }
+  created_at: string
+}
+
+export interface AgentBuiltinToolMeta {
+  id: string
+  name: string
+  description: string
+  config_key: string
+  globally_enabled: boolean
+}
+
+export interface AgentTemplateItem {
+  id: string
+  name: string
+  category: string
+  role_label: string
+  icon: AgentIconKey | string
+  color: AgentColorKey | string
+  description: string
+  temperature: number
+  max_rounds: number
+  retrieval_mode: 'hybrid' | 'vector' | 'keyword' | string
+  top_k: number
+  vector_weight: number
+  rrf_k: number
+  score_threshold: number
+  use_rerank: boolean
+  strict_citation: boolean
+  tools: string[]
+  hitl_tools: string[]
+  system_prompt: string
+  welcome_message: string
+  starter_prompts: string[]
+}
+
+export interface AgentMetaResponse {
+  builtin_tools: AgentBuiltinToolMeta[]
+  templates: AgentTemplateItem[]
+  categories: string[]
+  icons: string[]
+  colors: string[]
+  departments: string[]
+  default_model: string
+  llm_provider: string
+  rerank_provider: string
+  rerank_model: string
+  enable_mcp_tools: boolean
+  global_enable_hitl: boolean
+  workspace_hitl_enforced: boolean
+}
+
+export interface AgentListParams {
+  scope?: 'auto' | 'manage' | 'available'
+  status?: string
+  category?: string
+  visibility?: string
+  q?: string
+}
+
+export interface AgentListSummary {
+  total: number
+  active: number
+  draft: number
+  disabled: number
+  hitl_enabled: number
+  calls_7d: number
+  tokens_7d: number
+}
+
+export interface AgentListResponse {
+  items: AgentProfile[]
+  summary?: AgentListSummary
+}
+
+export interface AgentPublishResponse {
+  agent: AgentProfile
+  version: AgentVersionItem
+}
+
+export interface AgentImportResponse {
+  agent: AgentProfile
+  warnings: string[]
+}
+
+export interface AgentDetailResponse {
+  agent: AgentProfile
+  versions: AgentVersionItem[]
+  metrics_7d: {
+    calls: number
+    total_tokens: number
+    avg_latency_ms: number
+    p95_latency_ms: number
+    error_count: number
+    error_rate: number
+    daily: { date: string; calls: number; tokens: number; errors: number }[]
+  }
+  bindings: {
+    folder_count: number
+    conversation_count: number
+    eval_run_count: number
+  }
+}
+
+export interface AgentPlaygroundRequest {
+  message: string
+  session_id?: string
+  mode?: 'agent' | 'rag'
+  kb_ids?: string[]
+  draft_override?: Record<string, unknown> | null
+  history?: { role: string; content: string }[]
+}
+
+export interface AgentPlaygroundResumeRequest {
+  session_id: string
+  approved: boolean
+  reason?: string
+  kb_ids?: string[]
+  draft_override?: Record<string, unknown> | null
 }
 
 export interface ApiScopeMeta {
@@ -1893,6 +2078,8 @@ export interface TraceItem {
   timestamp: string
   username: string
   conversation_id?: string | null
+  agent_id?: string | null
+  agent_name?: string | null
   prompt_id?: string | null
   api_key_id?: string | null
   api_key_name?: string | null

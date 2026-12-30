@@ -44,6 +44,7 @@ export interface TraceListParams {
   api_key_id?: string
   source?: string
   conversation_id?: string
+  agent_id?: string
   request_id?: string
   days?: number
   start_time?: string

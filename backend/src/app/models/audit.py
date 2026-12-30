@@ -38,6 +38,7 @@ class LlmUsageLog(Base):
     user_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     username: Mapped[str] = mapped_column(String(100), default="", nullable=False)
     conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    agent_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     prompt_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     api_key_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
     request_id: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)

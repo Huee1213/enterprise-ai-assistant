@@ -45,6 +45,7 @@ from app.schemas import (
     TitleRequest,
 )
 from app.services import (
+    agent_service,
     api_key_service,
     attachment_service,
     audit_service,
@@ -70,6 +71,7 @@ def _serialize_conversation_summary(c: Conversation, message_count: int = 0) -> 
     return {
         "conversation_id": c.id,
         "folder_id": c.folder_id,
+        "agent_id": getattr(c, "agent_id", None),
         "prompt_id": c.prompt_id,
         "title": c.title,
         "mode": c.mode,
@@ -117,6 +119,7 @@ async def _ensure_conversation(
     mode: str,
     kb_ids: list[str],
     folder_id: str | None = None,
+    agent_id: str | None = None,
     prompt_id: str | None = None,
 ) -> Conversation:
     clean_folder_id = (folder_id or "").strip() or None if folder_id is not None else None
@@ -124,6 +127,7 @@ async def _ensure_conversation(
         folder = await folder_service.get_folder(db, clean_folder_id, user_id=user_id)
         if not folder:
             raise NotFoundError("目标文件夹不存在")
+    clean_agent_id = (agent_id or "").strip() or None if agent_id is not None else None
 
     conv_id = (conversation_id or "").strip() or str(uuid.uuid4())
     conv = (
@@ -136,6 +140,8 @@ async def _ensure_conversation(
         conv.kb_ids = kb_ids
         if clean_folder_id is not None:
             conv.folder_id = clean_folder_id
+        if clean_agent_id is not None:
+            conv.agent_id = clean_agent_id
         if prompt_id is not None:
             conv.prompt_id = prompt_id
         conv.updated_at = datetime.now(UTC)
@@ -145,6 +151,7 @@ async def _ensure_conversation(
         id=conv_id,
         user_id=user_id,
         folder_id=clean_folder_id,
+        agent_id=clean_agent_id,
         prompt_id=prompt_id,
         title="新对话",
         mode=mode,
@@ -235,12 +242,46 @@ async def chat_stream(
     username = current_user["username"]
     await usage_quota_service.enforce_all_quotas(db, current_user)
     mode = "rag" if body.mode == "rag" else "agent"
-    cfg = await config_service.get_effective_config(db)
-    cfg = await _apply_workspace_policies(db, user_id, cfg)
-    api_key_service.ensure_api_key_model_allowed(current_user, str(cfg.get("llm_model") or ""))
-    allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
-        db, current_user, body.kb_ids or None, admin_bypass=False
+    base_cfg = await config_service.get_effective_config(db)
+
+    # Resolve existing conversation first (if any) so agent_id can be inherited from conv or folder
+    existing_conv: Conversation | None = None
+    if body.conversation_id and body.conversation_id.strip():
+        existing_conv = (
+            await db.execute(
+                select(Conversation).where(
+                    Conversation.id == body.conversation_id.strip(),
+                    Conversation.user_id == user_id,
+                )
+            )
+        ).scalar_one_or_none()
+    target_folder_id = (
+        body.folder_id
+        if body.folder_id is not None
+        else (existing_conv.folder_id if existing_conv else None)
     )
+    folder_default_agent_id: str | None = None
+    if target_folder_id:
+        f_obj = await folder_service.get_folder(db, target_folder_id, user_id=user_id)
+        if f_obj:
+            folder_default_agent_id = getattr(f_obj, "default_agent_id", None)
+
+    requested_agent_id = (
+        body.agent_id
+        or (existing_conv.agent_id if existing_conv else None)
+        or folder_default_agent_id
+    )
+    active_agent = await agent_service.resolve_agent_for_user(
+        db, current_user, requested_agent_id, fallback_to_default=True
+    )
+    cfg, allowed_kb_ids, agent_meta = await agent_service.resolve_agent_runtime_config(
+        db,
+        base_cfg,
+        active_agent,
+        current_user,
+        requested_kb_ids=body.kb_ids or None,
+    )
+    api_key_service.ensure_api_key_model_allowed(current_user, str(cfg.get("llm_model") or ""))
 
     conv = await _ensure_conversation(
         db,
@@ -249,9 +290,11 @@ async def chat_stream(
         mode=mode,
         kb_ids=allowed_kb_ids,
         folder_id=body.folder_id,
+        agent_id=active_agent.id if active_agent else None,
         prompt_id=body.prompt_id,
     )
     cfg = await _apply_folder_context(db, user_id, conv, cfg)
+    cfg = await _apply_workspace_policies(db, user_id, cfg)
     current_attachments = (
         await attachment_service.load_attachments(user_id, body.attachment_ids)
         if body.attachment_ids
@@ -311,6 +354,9 @@ async def chat_stream(
                 "kb_ids": allowed_kb_ids,
                 "folder_id": conv.folder_id,
                 "folder_instructions_applied": bool(cfg.get("folder_system_prompt")),
+                "agent_id": agent_meta.get("agent_id"),
+                "agent_name": agent_meta.get("agent_name"),
+                "agent_version": agent_meta.get("agent_version"),
             },
         )
         summary: dict[str, Any] = {
@@ -329,7 +375,9 @@ async def chat_stream(
                     import time
 
                     t0 = time.perf_counter()
-                    active_model = "gpt-4.1" if mode == "agent" else "gpt-4.1-mini"
+                    active_model = str(
+                        cfg.get("llm_model") or ("gpt-4.1" if mode == "agent" else "gpt-4.1-mini")
+                    )
                     if attachments_for_turn:
                         sources_out = list(att_sources)
                         reply_text = attachment_service.build_offline_attachment_reply(
@@ -491,6 +539,7 @@ async def chat_stream(
                 user_id=user_id,
                 username=username,
                 conversation_id=conv.id,
+                agent_id=agent_meta.get("agent_id"),
                 prompt_id=body.prompt_id,
                 api_key_id=current_user.get("api_key_id"),
                 mode=mode,
@@ -507,6 +556,9 @@ async def chat_stream(
                 query_preview=effective_message[:280],
                 response_preview=(summary.get("answer") or "")[:600],
                 trace_detail={
+                    "agent_id": agent_meta.get("agent_id"),
+                    "agent_name": agent_meta.get("agent_name"),
+                    "agent_version": agent_meta.get("agent_version"),
                     "spans": summary.get("steps") or [],
                     "sources": [
                         {
@@ -555,11 +607,19 @@ async def resume_chat_stream(
     if not conv:
         raise NotFoundError("对话不存在")
 
-    cfg = await config_service.get_effective_config(db)
-    cfg = await _apply_workspace_policies(db, user_id, cfg)
-    allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
-        db, current_user, conv.kb_ids or None, admin_bypass=False
+    base_cfg = await config_service.get_effective_config(db)
+    active_agent = await agent_service.resolve_agent_for_user(
+        db, current_user, getattr(conv, "agent_id", None), fallback_to_default=True
     )
+    cfg, allowed_kb_ids, agent_meta = await agent_service.resolve_agent_runtime_config(
+        db,
+        base_cfg,
+        active_agent,
+        current_user,
+        requested_kb_ids=conv.kb_ids or None,
+    )
+    cfg = await _apply_folder_context(db, user_id, conv, cfg)
+    cfg = await _apply_workspace_policies(db, user_id, cfg)
 
     async def _gen() -> AsyncGenerator[str, None]:
         summary: dict[str, Any] = {
@@ -616,6 +676,7 @@ async def resume_chat_stream(
                 user_id=user_id,
                 username=username,
                 conversation_id=conv_id,
+                agent_id=agent_meta.get("agent_id"),
                 mode="agent_resume",
                 provider=str(cfg.get("llm_provider") or ""),
                 model=str(cfg.get("llm_model") or ""),
@@ -628,7 +689,11 @@ async def resume_chat_stream(
                 status="error" if error_msg else "ok",
                 error_message=error_msg,
                 response_preview=(summary.get("answer") or "")[:600],
-                trace_detail={"spans": summary.get("steps") or []},
+                trace_detail={
+                    "agent_id": agent_meta.get("agent_id"),
+                    "agent_name": agent_meta.get("agent_name"),
+                    "spans": summary.get("steps") or [],
+                },
             )
         yield _sse("saved_msg_ids", {"user_msg_id": None, "assistant_msg_id": assistant_msg_id})
         yield _sse("done", conv_id)
@@ -649,12 +714,43 @@ async def chat_simple(
     user_id = current_user["user_id"]
     await usage_quota_service.enforce_all_quotas(db, current_user)
     mode = "rag" if body.mode == "rag" else "agent"
-    cfg = await config_service.get_effective_config(db)
-    cfg = await _apply_workspace_policies(db, user_id, cfg)
-    api_key_service.ensure_api_key_model_allowed(current_user, str(cfg.get("llm_model") or ""))
-    allowed_kb_ids = await retrieval_service.get_allowed_kb_ids(
-        db, current_user, body.kb_ids or None, admin_bypass=False
+    base_cfg = await config_service.get_effective_config(db)
+    existing_conv: Conversation | None = None
+    if body.conversation_id and body.conversation_id.strip():
+        existing_conv = (
+            await db.execute(
+                select(Conversation).where(
+                    Conversation.id == body.conversation_id.strip(),
+                    Conversation.user_id == user_id,
+                )
+            )
+        ).scalar_one_or_none()
+    target_folder_id = (
+        body.folder_id
+        if body.folder_id is not None
+        else (existing_conv.folder_id if existing_conv else None)
     )
+    folder_default_agent_id: str | None = None
+    if target_folder_id:
+        f_obj = await folder_service.get_folder(db, target_folder_id, user_id=user_id)
+        if f_obj:
+            folder_default_agent_id = getattr(f_obj, "default_agent_id", None)
+    requested_agent_id = (
+        body.agent_id
+        or (existing_conv.agent_id if existing_conv else None)
+        or folder_default_agent_id
+    )
+    active_agent = await agent_service.resolve_agent_for_user(
+        db, current_user, requested_agent_id, fallback_to_default=True
+    )
+    cfg, allowed_kb_ids, agent_meta = await agent_service.resolve_agent_runtime_config(
+        db,
+        base_cfg,
+        active_agent,
+        current_user,
+        requested_kb_ids=body.kb_ids or None,
+    )
+    api_key_service.ensure_api_key_model_allowed(current_user, str(cfg.get("llm_model") or ""))
     conv = await _ensure_conversation(
         db,
         user_id=user_id,
@@ -662,9 +758,11 @@ async def chat_simple(
         mode=mode,
         kb_ids=allowed_kb_ids,
         folder_id=body.folder_id,
+        agent_id=active_agent.id if active_agent else None,
         prompt_id=body.prompt_id,
     )
     cfg = await _apply_folder_context(db, user_id, conv, cfg)
+    cfg = await _apply_workspace_policies(db, user_id, cfg)
     current_attachments = (
         await attachment_service.load_attachments(user_id, body.attachment_ids)
         if body.attachment_ids
@@ -771,6 +869,7 @@ async def chat_simple(
         user_id=user_id,
         username=current_user.get("username", ""),
         conversation_id=conv.id,
+        agent_id=agent_meta.get("agent_id"),
         prompt_id=body.prompt_id,
         api_key_id=current_user.get("api_key_id"),
         mode=mode,
@@ -785,7 +884,11 @@ async def chat_simple(
         status="ok",
         query_preview=effective_message[:280],
         response_preview=(res.get("answer") or "")[:600],
-        trace_detail={"spans": res.get("steps") or []},
+        trace_detail={
+            "agent_id": agent_meta.get("agent_id"),
+            "agent_name": agent_meta.get("agent_name"),
+            "spans": res.get("steps") or [],
+        },
     )
     return res
 
@@ -1045,11 +1148,24 @@ async def create_conversation(
     else:
         resolved_mode = "agent"
 
+    requested_agent_id = (
+        body.agent_id
+        or (getattr(folder, "default_agent_id", None) if folder else None)
+    )
+    active_agent = await agent_service.resolve_agent_for_user(
+        db, current_user, requested_agent_id, fallback_to_default=True
+    )
+    resolved_agent_id = active_agent.id if active_agent else None
+
     if body.kb_ids is not None:
         resolved_kb_ids = list(body.kb_ids)
     elif folder and isinstance(folder.default_kb_ids, list) and folder.default_kb_ids:
         resolved_kb_ids = await retrieval_service.get_allowed_kb_ids(
             db, current_user, list(folder.default_kb_ids), admin_bypass=False
+        )
+    elif active_agent and isinstance(active_agent.kb_ids, list) and active_agent.kb_ids:
+        resolved_kb_ids = await retrieval_service.get_allowed_kb_ids(
+            db, current_user, list(active_agent.kb_ids), admin_bypass=False
         )
     else:
         resolved_kb_ids = []
@@ -1058,6 +1174,7 @@ async def create_conversation(
         id=str(uuid.uuid4()),
         user_id=user_id,
         folder_id=clean_folder_id,
+        agent_id=resolved_agent_id,
         title=(body.title or "新对话").strip()[:200],
         mode=resolved_mode,
         kb_ids=resolved_kb_ids,
@@ -1255,6 +1372,18 @@ async def patch_conversation(
             if not folder:
                 raise NotFoundError("目标文件夹不存在")
         conv.folder_id = clean_fid
+    if "agent_id" in updates:
+        raw_aid = updates["agent_id"]
+        clean_aid = (str(raw_aid).strip() or None) if raw_aid is not None else None
+        if clean_aid:
+            target_agent = await agent_service.resolve_agent_for_user(
+                db, current_user, clean_aid, fallback_to_default=False
+            )
+            if not target_agent:
+                raise NotFoundError("目标智能体不存在或无权使用")
+            conv.agent_id = target_agent.id
+        else:
+            conv.agent_id = None
     if "is_pinned" in updates and updates["is_pinned"] is not None:
         conv.is_pinned = bool(updates["is_pinned"])
     if "is_archived" in updates and updates["is_archived"] is not None:
@@ -1327,6 +1456,7 @@ async def get_conversation_messages(
     return {
         "conversation_id": conv.id,
         "folder_id": conv.folder_id,
+        "agent_id": getattr(conv, "agent_id", None),
         "prompt_id": conv.prompt_id,
         "title": conv.title,
         "mode": conv.mode,

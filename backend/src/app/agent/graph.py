@@ -110,6 +110,11 @@ def _build_system_prompt(
             "请优先直接阅读并详细解析、解读这些附件内容，按文件名准确总结要点并回答问题；"
             "除非用户明确要求，否则无需优先检索企业知识库。"
         )
+    if cfg.get("strict_citation"):
+        parts.append(
+            "【严格引用约束】你必须严格依据检索到的企业知识库片段作答并标注引用编号；"
+            "若知识库中未检索到足够依据，请如实说明「当前知识库中暂未找到相关依据」，切勿自行编造。"
+        )
     if memory_context:
         parts.append(memory_context)
     if history_hint:
@@ -125,12 +130,14 @@ def build_agent_graph(
     max_rounds: int = 5,
     enable_hitl: bool = True,
     use_checkpointer: bool = True,
+    hitl_tool_names: set[str] | None = None,
     step_sink: list[dict[str, Any]] | None = None,
 ):
     """Compile an explicit LangGraph 1.x StateGraph with optional HITL approval gate."""
     tool_map: dict[str, BaseTool] = {}
     tool_meta: dict[str, dict[str, Any]] = {}
     all_tools: list[BaseTool] = []
+    hitl_set = {str(x).strip() for x in (hitl_tool_names or set()) if str(x).strip()}
 
     for t in builtin_tools:
         tool_map[t.name] = t
@@ -139,17 +146,20 @@ def build_agent_graph(
             "server_id": "",
             "server_name": "",
             "original_name": t.name,
-            "require_approval": False,
+            "require_approval": t.name in hitl_set,
         }
         all_tools.append(t)
     for mt in mcp_tools:
         tool_map[mt.tool.name] = mt.tool
+        orig_name = mt.original_name or mt.tool.name
         tool_meta[mt.tool.name] = {
             "source": "mcp",
             "server_id": mt.server_id,
             "server_name": mt.server_name,
-            "original_name": mt.original_name or mt.tool.name,
-            "require_approval": bool(mt.require_approval),
+            "original_name": orig_name,
+            "require_approval": bool(mt.require_approval)
+            or (mt.tool.name in hitl_set)
+            or (orig_name in hitl_set),
         }
         all_tools.append(mt.tool)
 
@@ -299,7 +309,36 @@ async def _prepare_runtime(
     mcp_tools: list[LoadedMcpTool] = []
     if cfg.get("enable_mcp_tools", True):
         servers = await mcp_service.list_servers(db, enabled_only=True)
-        mcp_tools = await load_enabled_mcp_tools(servers)
+        allowed_server_ids = cfg.get("agent_mcp_ids") or None
+        mcp_tools = await load_enabled_mcp_tools(
+            servers,
+            allowed_server_ids=(
+                [str(x) for x in allowed_server_ids if x]
+                if isinstance(allowed_server_ids, (list, set, tuple)) and allowed_server_ids
+                else None
+            ),
+        )
+        strict_tools = bool(cfg.get("agent_tools_strict"))
+        raw_allowed = cfg.get("agent_allowed_tools")
+        allowed_set = (
+            {str(t).strip() for t in raw_allowed if str(t).strip()}
+            if strict_tools and isinstance(raw_allowed, (list, set, tuple))
+            else None
+        )
+        exclude_hitl = bool(cfg.get("exclude_hitl_tools"))
+        hitl_set = {str(t).strip() for t in (cfg.get("agent_hitl_tools") or []) if str(t).strip()}
+        filtered_mcp: list[LoadedMcpTool] = []
+        for mt in mcp_tools:
+            eff_name = mt.tool.name
+            orig_name = mt.original_name or eff_name
+            if allowed_set is not None and eff_name not in allowed_set and orig_name not in allowed_set:
+                continue
+            if exclude_hitl and (
+                mt.require_approval or eff_name in hitl_set or orig_name in hitl_set
+            ):
+                continue
+            filtered_mcp.append(mt)
+        mcp_tools = filtered_mcp
     return builtin_tools, mcp_tools
 
 
@@ -525,7 +564,12 @@ async def stream_rag_turn(
     run_start = time.perf_counter()
     ret_start = time.perf_counter()
     kb_sources = await retrieval_service.retrieve(
-        db, query=query, allowed_kb_ids=allowed_kb_ids, cfg=cfg
+        db,
+        query=query,
+        allowed_kb_ids=allowed_kb_ids,
+        use_rerank=bool(cfg.get("use_rerank", True)),
+        rrf_k=int(cfg.get("rrf_k") or 60) if cfg.get("rrf_k") else None,
+        cfg=cfg,
     )
     ret_ms = max(0, int((time.perf_counter() - ret_start) * 1000))
     sources = [*(attachment_sources or []), *kb_sources]
@@ -647,6 +691,8 @@ async def stream_agent_turn(
     attachment_sources: list[dict[str, Any]] | None = None,
     llm_override: Any | None = None,
     mcp_tools_override: list[LoadedMcpTool] | None = None,
+    use_checkpointer_override: bool | None = None,
+    enable_hitl_override: bool | None = None,
 ) -> AsyncGenerator[tuple[str, Any], None]:
     run_start = time.perf_counter()
     captured_sources: list[dict[str, Any]] = list(attachment_sources or [])
@@ -667,8 +713,17 @@ async def stream_agent_turn(
 
     llm = llm_override or build_chat_model(cfg, streaming=True)
     max_rounds = int(cfg.get("max_tool_rounds") or 5)
-    enable_hitl = bool(cfg.get("enable_hitl", True))
-    use_cp = bool(cfg.get("enable_checkpointer", True))
+    enable_hitl = (
+        bool(enable_hitl_override)
+        if enable_hitl_override is not None
+        else bool(cfg.get("enable_hitl", True))
+    )
+    use_cp = (
+        bool(use_checkpointer_override)
+        if use_checkpointer_override is not None
+        else bool(cfg.get("enable_checkpointer", True))
+    )
+    hitl_tool_names = {str(x).strip() for x in (cfg.get("agent_hitl_tools") or []) if str(x).strip()}
 
     graph, tool_meta = build_agent_graph(
         llm=llm,
@@ -677,6 +732,7 @@ async def stream_agent_turn(
         max_rounds=max_rounds,
         enable_hitl=enable_hitl,
         use_checkpointer=use_cp,
+        hitl_tool_names=hitl_tool_names,
         step_sink=step_sink,
     )
 
@@ -768,6 +824,7 @@ async def resume_agent_turn(
     llm = llm_override or build_chat_model(cfg, streaming=True)
     max_rounds = int(cfg.get("max_tool_rounds") or 5)
     enable_hitl = bool(cfg.get("enable_hitl", True))
+    hitl_tool_names = {str(x).strip() for x in (cfg.get("agent_hitl_tools") or []) if str(x).strip()}
 
     graph, tool_meta = build_agent_graph(
         llm=llm,
@@ -776,6 +833,7 @@ async def resume_agent_turn(
         max_rounds=max_rounds,
         enable_hitl=enable_hitl,
         use_checkpointer=True,
+        hitl_tool_names=hitl_tool_names,
         step_sink=step_sink,
     )
 

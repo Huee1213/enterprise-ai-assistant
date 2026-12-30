@@ -372,6 +372,7 @@ class ChatRequest(BaseModel):
     kb_ids: list[str] = Field(default_factory=list)
     attachment_ids: list[str] = Field(default_factory=list)
     folder_id: str | None = None
+    agent_id: str | None = None
     prompt_id: str | None = None
     create_artifact: bool = False
 
@@ -384,6 +385,7 @@ class ChatRequest(BaseModel):
 
 class CreateConversationRequest(BaseModel):
     folder_id: str | None = None
+    agent_id: str | None = None
     title: str = "新对话"
     mode: str | None = None
     kb_ids: list[str] | None = None
@@ -393,6 +395,7 @@ class CreateConversationRequest(BaseModel):
 class ConversationUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     folder_id: str | None = None
+    agent_id: str | None = None
     is_pinned: bool | None = None
     is_archived: bool | None = None
     mode: str | None = None
@@ -571,6 +574,7 @@ class FolderCreate(BaseModel):
     is_pinned: bool = False
     sort_order: int | None = None
     default_mode: str | None = None
+    default_agent_id: str | None = None
     default_kb_ids: list[str] = Field(default_factory=list)
     system_prompt: str = Field(default="", max_length=4000)
 
@@ -583,6 +587,7 @@ class FolderUpdate(BaseModel):
     is_pinned: bool | None = None
     sort_order: int | None = None
     default_mode: str | None = None
+    default_agent_id: str | None = None
     default_kb_ids: list[str] | None = None
     system_prompt: str | None = Field(default=None, max_length=4000)
 
@@ -680,21 +685,32 @@ class AgentProfileCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     role_label: str = "Custom"
     description: str = ""
+    icon: str = "bot"
+    color: str = "neutral"
+    category: str = "通用助手"
+    tags: list[str] = Field(default_factory=list)
     model: str = ""
     temperature: float = Field(default=0.4, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=64, le=128000)
     max_rounds: int = Field(default=5, ge=1, le=20)
     retrieval_mode: str = "hybrid"
     top_k: int = Field(default=6, ge=1, le=30)
     vector_weight: float = Field(default=0.65, ge=0.0, le=1.0)
     rrf_k: int = Field(default=60, ge=1, le=200)
+    score_threshold: float = Field(default=0.0, ge=0.0, le=1.0)
     use_rerank: bool = True
     rerank_model: str = "bge-reranker-v2-m3"
     system_prompt: str = ""
+    strict_citation: bool = False
+    welcome_message: str = ""
+    starter_prompts: list[str] = Field(default_factory=list)
+    prompt_template_id: str | None = None
     kb_ids: list[str] = Field(default_factory=list)
     mcp_ids: list[str] = Field(default_factory=list)
     tools: list[str] = Field(default_factory=list)
     hitl_tools: list[str] = Field(default_factory=list)
-    visibility: str = "全员默认"
+    visibility: str = "public"
+    allowed_departments: list[str] = Field(default_factory=list)
     require_hitl: bool = True
     status: str = "active"
     is_default: bool = False
@@ -704,24 +720,65 @@ class AgentProfileUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     role_label: str | None = None
     description: str | None = None
+    icon: str | None = None
+    color: str | None = None
+    category: str | None = None
+    tags: list[str] | None = None
     model: str | None = None
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    max_tokens: int | None = Field(default=None, ge=0, le=128000)
     max_rounds: int | None = Field(default=None, ge=1, le=20)
     retrieval_mode: str | None = None
     top_k: int | None = Field(default=None, ge=1, le=30)
     vector_weight: float | None = Field(default=None, ge=0.0, le=1.0)
     rrf_k: int | None = Field(default=None, ge=1, le=200)
+    score_threshold: float | None = Field(default=None, ge=0.0, le=1.0)
     use_rerank: bool | None = None
     rerank_model: str | None = None
     system_prompt: str | None = None
+    strict_citation: bool | None = None
+    welcome_message: str | None = None
+    starter_prompts: list[str] | None = None
+    prompt_template_id: str | None = None
     kb_ids: list[str] | None = None
     mcp_ids: list[str] | None = None
     tools: list[str] | None = None
     hitl_tools: list[str] | None = None
     visibility: str | None = None
+    allowed_departments: list[str] | None = None
     require_hitl: bool | None = None
     status: str | None = None
     is_default: bool | None = None
+
+
+class AgentPublishRequest(BaseModel):
+    note: str = Field(default="", max_length=240)
+    updates: dict[str, Any] | None = None
+
+
+class AgentStatusRequest(BaseModel):
+    status: Literal["active", "disabled"]
+
+
+class AgentImportRequest(BaseModel):
+    payload: dict[str, Any]
+
+
+class AgentPlaygroundRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=16000)
+    session_id: str = Field(default="", max_length=80)
+    mode: Literal["agent", "rag"] = "agent"
+    kb_ids: list[str] = Field(default_factory=list)
+    draft_override: dict[str, Any] | None = None
+    history: list[dict[str, str]] = Field(default_factory=list)
+
+
+class AgentPlaygroundResumeRequest(BaseModel):
+    session_id: str = Field(..., min_length=1, max_length=80)
+    approved: bool
+    reason: str = Field(default="", max_length=500)
+    kb_ids: list[str] = Field(default_factory=list)
+    draft_override: dict[str, Any] | None = None
 
 
 class UserSessionOut(BaseModel):

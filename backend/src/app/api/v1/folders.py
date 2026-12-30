@@ -39,6 +39,7 @@ async def create_folder(
         is_pinned=body.is_pinned,
         sort_order=body.sort_order,
         default_mode=body.default_mode,
+        default_agent_id=body.default_agent_id,
         default_kb_ids=body.default_kb_ids,
         system_prompt=body.system_prompt,
     )

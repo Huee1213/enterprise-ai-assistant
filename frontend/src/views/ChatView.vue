@@ -39,12 +39,20 @@ import {
   updateArtifact,
 } from '@/api/artifacts'
 import { deleteChatAttachment, parseChatAttachments } from '@/api/chat'
+import { useAgentProfilesQuery } from '@/queries/agents'
 import { useKnowledgeBasesQuery } from '@/queries/documents'
 import { useFoldersQuery, useInvalidateFolders } from '@/queries/folders'
 import { formatDateTime, formatRelativeTime } from '@/utils/format'
 import { handleMarkdownCopyClick, renderMarkdown } from '@/utils/markdown'
 import { filterUploadFiles, SUPPORTED_FORMAT_HINT, UPLOAD_BATCH_SIZE } from '@/utils/upload'
-import type { CanvasArtifact, ChatAttachmentItem, ConversationFolder, Source } from '@/types'
+import type {
+  AgentProfile,
+  CanvasArtifact,
+  ChatAttachmentItem,
+  ConversationFolder,
+  Source,
+} from '@/types'
+import { resolveAgentColorDot, resolveAgentIcon } from '@/components/agents/agentMeta'
 import { resolveFolderColorDot, resolveFolderIcon } from '@/components/folders/folderMeta'
 import FolderFormDialog from '@/components/folders/FolderFormDialog.vue'
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
@@ -72,6 +80,7 @@ type CanvasMotion = 'idle' | 'opening' | 'closing' | 'closing-max' | 'expanding'
 const chat = useChatStore()
 const preferences = usePreferencesStore()
 const kbQuery = useKnowledgeBasesQuery(false)
+const agentsQuery = useAgentProfilesQuery(true, 'available')
 const foldersQuery = useFoldersQuery(true)
 const invalidateFolders = useInvalidateFolders()
 const scrollRef = useTemplateRef<HTMLDivElement>('scrollRef')
@@ -111,6 +120,17 @@ let paperPulseTimer: ReturnType<typeof setTimeout> | null = null
 
 const conv = computed(() => chat.activeConversation)
 const knowledgeBases = computed(() => kbQuery.data.value ?? [])
+const availableAgents = computed<AgentProfile[]>(() => agentsQuery.data.value ?? [])
+const activeAgent = computed<AgentProfile | null>(() => {
+  const list = availableAgents.value
+  if (!list.length) return null
+  const preferredId = conv.value?.agent_id ?? chat.selectedAgentId
+  if (preferredId) {
+    const matched = list.find((a) => a.id === preferredId)
+    if (matched) return matched
+  }
+  return list.find((a) => a.is_default) ?? list[0] ?? null
+})
 const folders = computed(() => foldersQuery.data.value ?? [])
 const activeFolder = computed<ConversationFolder | null>(() => {
   const fid = conv.value?.folder_id
@@ -127,6 +147,38 @@ const splitterMotionStyle = computed(() => ({
   '--chat-from': String(chatFlexFrom.value),
   '--canvas-from': String(canvasFlexFrom.value),
 }))
+
+watch(availableAgents, (list) => {
+  if (list.length && !chat.selectedAgentId && !conv.value?.agent_id) {
+    const def = list.find((a) => a.is_default) ?? list[0]
+    if (def) chat.setSelectedAgent(def.id)
+  }
+})
+
+async function handleSelectAgent(agentId: string) {
+  const target = availableAgents.value.find((a) => a.id === agentId)
+  chat.setSelectedAgent(agentId)
+  if (conv.value) {
+    try {
+      await chat.switchConversationAgent(conv.value.id, agentId)
+      if (!conv.value.messages.length && target && Array.isArray(target.kb_ids)) {
+        chat.selectedKbIds = [...target.kb_ids]
+      }
+      if (target) toast.success(`已切换为「${target.name}」`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '切换智能体失败')
+    }
+  } else if (target) {
+    if (Array.isArray(target.kb_ids)) {
+      chat.selectedKbIds = [...target.kb_ids]
+    }
+    toast.success(`已切换为「${target.name}」`)
+  }
+}
+
+function handleStarterPrompt(prompt: string) {
+  void handleSend(prompt)
+}
 
 function prefersReducedMotion(): boolean {
   return (
@@ -896,6 +948,19 @@ watch(
           {{ conv.messages.length }} 条消息
         </span>
 
+        <!-- Active Agent Pill -->
+        <span
+          v-if="activeAgent"
+          class="hidden shrink-0 items-center gap-1 rounded-full border border-border/70 bg-surface-subtle px-2 py-0.5 text-[10.5px] text-muted-foreground sm:inline-flex"
+        >
+          <span
+            class="size-1.5 shrink-0 rounded-full"
+            :class="resolveAgentColorDot(activeAgent.color)"
+          />
+          <component :is="resolveAgentIcon(activeAgent.icon)" class="size-2.5 shrink-0" />
+          <span class="max-w-[120px] truncate">{{ activeAgent.name }}</span>
+        </span>
+
         <!-- Active Folder Instructions Indicator -->
         <Tooltip v-if="activeFolder?.has_instructions">
           <TooltipTrigger as-child>
@@ -1072,6 +1137,13 @@ watch(
                           }}
                         </span>
                         <span
+                          v-if="activeFolder.default_agent_name"
+                          class="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-0.5 text-[11px] text-foreground/85"
+                        >
+                          <Sparkles class="size-2.5" />
+                          默认智能体：{{ activeFolder.default_agent_name }}
+                        </span>
+                        <span
                           v-if="activeFolderKbNames.length"
                           class="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2.5 py-0.5 text-[11px] text-muted-foreground"
                         >
@@ -1099,13 +1171,50 @@ watch(
                     <div
                       class="mb-4 flex size-12 items-center justify-center rounded-2xl bg-surface-pill"
                     >
-                      <Sparkles class="size-5 text-foreground" />
+                      <component
+                        :is="activeAgent ? resolveAgentIcon(activeAgent.icon) : Sparkles"
+                        class="size-5 text-foreground"
+                      />
                     </div>
-                    <h2 class="text-lg font-semibold tracking-tight">企业 AI 知识助手</h2>
-                    <p class="mt-1.5 max-w-sm text-xs text-muted-foreground">
-                      输入问题体验混合检索引用、人工审批拦截与右侧协作文档画布。
+                    <div class="flex items-center gap-1.5">
+                      <span
+                        v-if="activeAgent"
+                        class="size-2 shrink-0 rounded-full"
+                        :class="resolveAgentColorDot(activeAgent.color)"
+                      />
+                      <h2 class="text-lg font-semibold tracking-tight">
+                        {{ activeAgent?.name || '企业 AI 知识助手' }}
+                      </h2>
+                    </div>
+                    <p
+                      v-if="activeAgent?.role_label"
+                      class="mt-1 rounded-full bg-surface-pill px-2.5 py-0.5 text-[11px] text-muted-foreground"
+                    >
+                      {{ activeAgent.role_label }}
+                    </p>
+                    <p class="mt-2 max-w-sm text-xs leading-relaxed text-muted-foreground">
+                      {{
+                        activeAgent?.welcome_message ||
+                        activeAgent?.description ||
+                        '输入问题体验混合检索引用、人工审批拦截与右侧协作文档画布。'
+                      }}
                     </p>
                   </template>
+
+                  <div
+                    v-if="activeAgent?.starter_prompts?.length"
+                    class="mt-5 flex max-w-lg flex-wrap justify-center gap-2"
+                  >
+                    <button
+                      v-for="(prompt, pIdx) in activeAgent.starter_prompts"
+                      :key="pIdx"
+                      type="button"
+                      class="cursor-pointer rounded-full border border-border bg-card px-3 py-1.5 text-[11.5px] text-foreground/90 transition-colors hover:bg-surface-subtle active:scale-[0.98]"
+                      @click="handleStarterPrompt(prompt)"
+                    >
+                      {{ prompt }}
+                    </button>
+                  </div>
                 </div>
 
                 <TransitionGroup
@@ -1411,6 +1520,8 @@ watch(
             :canvas-open="canvasOpen"
             :knowledge-bases="knowledgeBases"
             :selected-kb-ids="chat.selectedKbIds"
+            :agents="availableAgents"
+            :selected-agent-id="activeAgent?.id ?? null"
             :uploading="uploadingFiles"
             :uploaded-items="uploadedItems"
             :has-pending-attachments="pendingAttachments.length > 0"
@@ -1421,6 +1532,7 @@ watch(
             @toggle-canvas="handleToggleCanvas"
             @toggle-kb="chat.toggleKbSelection"
             @clear-kbs="chat.clearSelectedKbs()"
+            @select-agent="handleSelectAgent"
             @upload-files="handleUploadFiles"
             @dismiss-upload="handleDismissUpload"
           />

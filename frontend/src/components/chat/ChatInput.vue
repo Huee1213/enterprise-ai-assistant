@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Check,
   CheckCircle2,
+  ChevronDown,
   Cpu,
   FileText,
   FileUp,
@@ -18,8 +19,9 @@ import {
   Square,
   X,
 } from '@lucide/vue'
-import type { KnowledgeBase, SendShortcut } from '@/types'
+import type { AgentProfile, KnowledgeBase, SendShortcut } from '@/types'
 import { extractFilesFromDataTransfer, UPLOAD_ACCEPT_ATTR } from '@/utils/upload'
+import { resolveAgentColorDot, resolveAgentIcon } from '@/components/agents/agentMeta'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
   DropdownMenu,
@@ -48,6 +50,8 @@ interface Props {
   canvasOpen?: boolean
   knowledgeBases?: KnowledgeBase[]
   selectedKbIds?: string[]
+  agents?: AgentProfile[]
+  selectedAgentId?: string | null
   uploading?: boolean
   uploadedItems?: UploadedItemSummary[]
   hasPendingAttachments?: boolean
@@ -61,6 +65,8 @@ const props = withDefaults(defineProps<Props>(), {
   canvasOpen: false,
   knowledgeBases: () => [],
   selectedKbIds: () => [],
+  agents: () => [],
+  selectedAgentId: null,
   uploading: false,
   uploadedItems: () => [],
   hasPendingAttachments: false,
@@ -74,6 +80,7 @@ const emit = defineEmits<{
   toggleCanvas: []
   toggleKb: [kbId: string]
   clearKbs: []
+  selectAgent: [agentId: string]
   uploadFiles: [payload: { files: File[]; source: 'file' | 'folder' | 'drop' }]
   dismissUpload: [id: string]
 }>()
@@ -95,6 +102,15 @@ const kbButtonLabel = computed(() => {
       : '知识库'
   }
   return `已选知识库 (${props.selectedKbIds.length})`
+})
+
+const activeAgent = computed<AgentProfile | null>(() => {
+  if (!props.agents.length) return null
+  if (props.selectedAgentId) {
+    const matched = props.agents.find((a) => a.id === props.selectedAgentId)
+    if (matched) return matched
+  }
+  return props.agents.find((a) => a.is_default) ?? props.agents[0] ?? null
 })
 
 const modeButtonLabel = computed(() => (props.agentMode ? 'Agent 模式' : '纯 RAG 模式'))
@@ -485,40 +501,103 @@ function selectMode(targetAgentMode: boolean) {
           </span>
         </div>
 
-        <DropdownMenu>
-          <DropdownMenuTrigger as-child>
-            <button
-              type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-foreground transition-all duration-150 hover:bg-accent/70 active:scale-[0.97]"
-              title="切换问答模式"
-            >
-              <Cpu class="size-[15px] shrink-0 text-muted-foreground" :stroke-width="1.75" />
-              <span>{{ modeButtonLabel }}</span>
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" class="w-52">
-            <DropdownMenuItem
-              class="flex cursor-pointer items-start justify-between gap-2 py-2"
-              @click="selectMode(true)"
-            >
-              <div class="min-w-0">
-                <p class="text-xs font-medium text-foreground">Agent 模式</p>
-                <p class="text-[11px] text-muted-foreground">工具调用、自主检索与审批拦截</p>
-              </div>
-              <Check v-if="props.agentMode" class="mt-0.5 size-3.5 shrink-0 text-foreground" />
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              class="flex cursor-pointer items-start justify-between gap-2 py-2"
-              @click="selectMode(false)"
-            >
-              <div class="min-w-0">
-                <p class="text-xs font-medium text-foreground">纯 RAG 模式</p>
-                <p class="text-[11px] text-muted-foreground">仅基于企业知识库检索直接作答</p>
-              </div>
-              <Check v-if="!props.agentMode" class="mt-0.5 size-3.5 shrink-0 text-foreground" />
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <div class="flex items-center gap-2">
+          <DropdownMenu v-if="props.agents.length > 0 && activeAgent">
+            <DropdownMenuTrigger as-child>
+              <button
+                type="button"
+                class="inline-flex max-w-[168px] cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-foreground transition-all duration-150 hover:bg-accent/70 active:scale-[0.97]"
+                title="切换当前对话智能体"
+              >
+                <span
+                  class="size-1.5 shrink-0 rounded-full"
+                  :class="resolveAgentColorDot(activeAgent.color)"
+                />
+                <component
+                  :is="resolveAgentIcon(activeAgent.icon)"
+                  class="size-[14px] shrink-0 text-muted-foreground"
+                />
+                <span class="truncate">{{ activeAgent.name }}</span>
+                <ChevronDown class="size-3 shrink-0 text-muted-foreground" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="max-h-72 w-64 overflow-y-auto">
+              <DropdownMenuItem
+                v-for="ag in props.agents"
+                :key="ag.id"
+                class="flex cursor-pointer items-start justify-between gap-2 py-2"
+                @click="emit('selectAgent', ag.id)"
+              >
+                <div class="flex min-w-0 items-start gap-2">
+                  <span
+                    class="mt-1 flex size-5 shrink-0 items-center justify-center rounded-md border border-border bg-surface-subtle"
+                  >
+                    <component :is="resolveAgentIcon(ag.icon)" class="size-3 text-foreground" />
+                  </span>
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5">
+                      <span
+                        class="size-1.5 shrink-0 rounded-full"
+                        :class="resolveAgentColorDot(ag.color)"
+                      />
+                      <span class="truncate text-xs font-medium text-foreground">
+                        {{ ag.name }}
+                      </span>
+                      <span
+                        v-if="ag.is_default"
+                        class="rounded-full bg-surface-pill px-1.5 text-[9.5px] text-muted-foreground"
+                      >
+                        默认
+                      </span>
+                    </div>
+                    <p class="mt-0.5 truncate text-[11px] text-muted-foreground">
+                      {{ ag.role_label || ag.description || ag.model }}
+                    </p>
+                  </div>
+                </div>
+                <Check
+                  v-if="activeAgent.id === ag.id"
+                  class="mt-1 size-3.5 shrink-0 text-foreground"
+                />
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <button
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-1.5 py-1 text-[13px] font-medium text-foreground transition-all duration-150 hover:bg-accent/70 active:scale-[0.97]"
+                title="切换问答模式"
+              >
+                <Cpu class="size-[15px] shrink-0 text-muted-foreground" :stroke-width="1.75" />
+                <span>{{ modeButtonLabel }}</span>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="w-52">
+              <DropdownMenuItem
+                class="flex cursor-pointer items-start justify-between gap-2 py-2"
+                @click="selectMode(true)"
+              >
+                <div class="min-w-0">
+                  <p class="text-xs font-medium text-foreground">Agent 模式</p>
+                  <p class="text-[11px] text-muted-foreground">工具调用、自主检索与审批拦截</p>
+                </div>
+                <Check v-if="props.agentMode" class="mt-0.5 size-3.5 shrink-0 text-foreground" />
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                class="flex cursor-pointer items-start justify-between gap-2 py-2"
+                @click="selectMode(false)"
+              >
+                <div class="min-w-0">
+                  <p class="text-xs font-medium text-foreground">纯 RAG 模式</p>
+                  <p class="text-[11px] text-muted-foreground">仅基于企业知识库检索直接作答</p>
+                </div>
+                <Check v-if="!props.agentMode" class="mt-0.5 size-3.5 shrink-0 text-foreground" />
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
 
       <!-- Row 3: Subtle Disclaimer -->

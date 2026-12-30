@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import {
+  Bot,
   Check,
   ChevronDown,
   ChevronRight,
@@ -43,6 +44,7 @@ const emit = defineEmits<{
   selectTrace: [traceId: string]
   filterByUser: [username: string]
   filterByApiKey: [apiKeyId: string]
+  filterByAgent: [agentId: string]
   filterByRequestId: [requestId: string]
   openEvalDialog: [trace: TraceItem]
 }>()
@@ -178,6 +180,12 @@ function handleFilterApiKey() {
   emit('update:open', false)
 }
 
+function handleFilterAgent() {
+  if (!trace.value?.agent_id) return
+  emit('filterByAgent', trace.value.agent_id)
+  emit('update:open', false)
+}
+
 function handleFilterReqId() {
   if (!trace.value?.request_id) return
   emit('filterByRequestId', trace.value.request_id)
@@ -250,6 +258,15 @@ async function copyText(id: string, text: string, label: string) {
               >
                 {{ trace.mode }}
               </span>
+              <button
+                v-if="trace?.agent_id"
+                type="button"
+                class="inline-flex cursor-pointer items-center gap-1 rounded-full bg-surface-pill px-2 py-0.5 text-[10.5px] text-foreground transition-colors hover:bg-accent"
+                @click="handleFilterAgent"
+              >
+                <Bot class="size-3" />
+                {{ trace.agent_name || `Agent ${trace.agent_id.slice(0, 8)}` }}
+              </button>
               <span
                 v-if="trace?.api_key_id"
                 class="inline-flex items-center gap-1 rounded-full bg-surface-pill px-2 py-0.5 font-mono text-[10.5px] text-foreground"

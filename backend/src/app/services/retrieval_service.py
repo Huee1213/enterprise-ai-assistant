@@ -175,6 +175,7 @@ async def _retrieve_postgres(
     w_lex: float,
     candidate_k: int,
     limit: int,
+    rrf_k: int = 60,
 ) -> list[dict[str, Any]]:
     ts_query = _build_or_tsquery(query_tokens)
     use_vec = mode in ("hybrid", "vector") and bool(query_vec) and 1 <= query_dim <= 4000
@@ -197,6 +198,7 @@ async def _retrieve_postgres(
         "limit": limit,
         "w_vec": w_vec if use_vec else 0.0,
         "w_lex": w_lex if use_lex else 0.0,
+        "rrf_k": float(max(1, min(200, int(rrf_k or 60)))),
     }
     doc_filter_sql = ""
     if doc_ids:
@@ -260,7 +262,7 @@ async def _retrieve_postgres(
                d.filename AS source, k.name AS kb_name,
                COALESCE(s.vec_score, 0.0) AS vec_score,
                COALESCE(l.lex_score, 0.0) AS lex_score,
-               (COALESCE(:w_vec / (60.0 + s.rank), 0.0) + COALESCE(:w_lex / (60.0 + l.rank), 0.0)) AS rrf_score,
+               (COALESCE(:w_vec / (:rrf_k + s.rank), 0.0) + COALESCE(:w_lex / (:rrf_k + l.rank), 0.0)) AS rrf_score,
                CASE
                    WHEN s.id IS NOT NULL AND l.id IS NOT NULL THEN 'hybrid'
                    WHEN s.id IS NOT NULL THEN 'vector'
@@ -312,6 +314,7 @@ async def _retrieve_sqlite_fallback(
     w_lex: float,
     candidate_k: int,
     limit: int,
+    rrf_k: int = 60,
 ) -> list[dict[str, Any]]:
     stmt = (
         select(DocumentChunk, Document.filename, KnowledgeBase.name)
@@ -354,6 +357,7 @@ async def _retrieve_sqlite_fallback(
     lex_ranks = {cid: (idx + 1, score) for idx, (cid, score) in enumerate(lex_scored[:candidate_k])}
 
     candidate_ids = set(vec_ranks) | set(lex_ranks)
+    eff_rrf_k = max(1, min(200, int(rrf_k or 60)))
     results: list[dict[str, Any]] = []
     for cid in candidate_ids:
         chunk, filename, kb_name = row_map[cid]
@@ -364,6 +368,7 @@ async def _retrieve_sqlite_fallback(
             l_rank,
             w_vec=w_vec if use_vec else 0.0,
             w_lex=w_lex if use_lex else 0.0,
+            k=eff_rrf_k,
         )
         match_type = "hybrid" if (v_rank and l_rank) else ("vector" if v_rank else "keyword")
         results.append(
@@ -465,6 +470,7 @@ async def retrieve(
     score_threshold: float | None = None,
     rrf_vector_weight: float | None = None,
     rrf_keyword_weight: float | None = None,
+    rrf_k: int | None = None,
     doc_ids: list[str] | None = None,
     cfg: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
@@ -479,6 +485,7 @@ async def retrieve(
     final_k = int(top_k or cfg.get("top_k") or 5)
     rerank_top_n = max(final_k, int(cfg.get("rerank_top_n") or 20))
     candidate_k = max(rerank_top_n, 20)
+    eff_rrf_k = max(1, min(200, int(rrf_k if rrf_k is not None else (cfg.get("rrf_k") or 60))))
     w_vec = float(
         rrf_vector_weight
         if rrf_vector_weight is not None
@@ -519,6 +526,7 @@ async def retrieve(
             w_lex=w_lex,
             candidate_k=candidate_k,
             limit=rerank_top_n,
+            rrf_k=eff_rrf_k,
         )
     else:
         hits = await _retrieve_sqlite_fallback(
@@ -532,6 +540,7 @@ async def retrieve(
             w_lex=w_lex,
             candidate_k=candidate_k,
             limit=rerank_top_n,
+            rrf_k=eff_rrf_k,
         )
 
     if use_rerank:

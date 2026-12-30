@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
-import { Database, Loader2, Sparkles } from '@lucide/vue'
+import { Bot, Database, Loader2, Sparkles } from '@lucide/vue'
 import { createFolder, updateFolder } from '@/api/folders'
+import { useAgentProfilesQuery } from '@/queries/agents'
 import { useKnowledgeBasesQuery } from '@/queries/documents'
 import { useInvalidateFolders } from '@/queries/folders'
 import type { ConversationFolder, FolderColorKey, FolderIconKey } from '@/types'
@@ -18,8 +19,17 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+
+const INHERIT_AGENT = '__inherit__'
 
 const open = defineModel<boolean>('open', { default: false })
 
@@ -33,6 +43,7 @@ const emit = defineEmits<{
 
 const invalidateFolders = useInvalidateFolders()
 const kbQuery = useKnowledgeBasesQuery(false)
+const agentsQuery = useAgentProfilesQuery(open, 'available')
 
 const name = ref('')
 const description = ref('')
@@ -40,12 +51,14 @@ const icon = ref<FolderIconKey>('folder')
 const color = ref<FolderColorKey>('neutral')
 const isPinned = ref(false)
 const defaultMode = ref<'inherit' | 'agent' | 'rag'>('inherit')
+const defaultAgentId = ref<string>(INHERIT_AGENT)
 const defaultKbIds = ref<string[]>([])
 const systemPrompt = ref('')
 const saving = ref(false)
 
 const isEditing = computed(() => Boolean(props.folder?.id))
 const knowledgeBases = computed(() => kbQuery.data.value ?? [])
+const availableAgents = computed(() => agentsQuery.data.value ?? [])
 const promptLength = computed(() => systemPrompt.value.length)
 
 function syncFromProps() {
@@ -58,6 +71,7 @@ function syncFromProps() {
     isPinned.value = Boolean(f.is_pinned)
     defaultMode.value =
       f.default_mode === 'agent' || f.default_mode === 'rag' ? f.default_mode : 'inherit'
+    defaultAgentId.value = f.default_agent_id || INHERIT_AGENT
     defaultKbIds.value = Array.isArray(f.default_kb_ids) ? [...f.default_kb_ids] : []
     systemPrompt.value = f.system_prompt || ''
   } else {
@@ -67,6 +81,7 @@ function syncFromProps() {
     color.value = 'neutral'
     isPinned.value = false
     defaultMode.value = 'inherit'
+    defaultAgentId.value = INHERIT_AGENT
     defaultKbIds.value = []
     systemPrompt.value = ''
   }
@@ -90,6 +105,10 @@ function setDefaultMode(mode: 'inherit' | 'agent' | 'rag') {
   defaultMode.value = mode
 }
 
+function handleDefaultAgentChange(val: unknown) {
+  defaultAgentId.value = typeof val === 'string' && val ? val : INHERIT_AGENT
+}
+
 function handleCancel() {
   if (!saving.value) {
     open.value = false
@@ -108,6 +127,7 @@ async function handleSubmit() {
       color: color.value,
       is_pinned: isPinned.value,
       default_mode: defaultMode.value === 'inherit' ? null : defaultMode.value,
+      default_agent_id: defaultAgentId.value === INHERIT_AGENT ? null : defaultAgentId.value,
       default_kb_ids: [...defaultKbIds.value],
       system_prompt: systemPrompt.value.trim(),
     }
@@ -267,6 +287,29 @@ async function handleSubmit() {
                 RAG 检索
               </button>
             </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <Label class="flex items-center gap-1 text-[11.5px] text-muted-foreground">
+              <Bot class="size-3" />
+              默认智能体
+            </Label>
+            <Select :model-value="defaultAgentId" @update:model-value="handleDefaultAgentChange">
+              <SelectTrigger class="h-8 bg-background text-xs">
+                <SelectValue placeholder="沿用系统默认" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem :value="INHERIT_AGENT" class="text-xs">沿用系统默认</SelectItem>
+                <SelectItem
+                  v-for="ag in availableAgents"
+                  :key="ag.id"
+                  :value="ag.id"
+                  class="text-xs"
+                >
+                  {{ ag.name }}{{ ag.is_default ? '（默认）' : '' }}
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
           <div class="space-y-1.5">

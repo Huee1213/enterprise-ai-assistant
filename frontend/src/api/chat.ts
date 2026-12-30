@@ -18,6 +18,7 @@ function normalizeChatRequest(request: ChatRequest) {
     kb_ids: request.kb_ids ?? [],
     ...(request.attachment_ids?.length ? { attachment_ids: request.attachment_ids } : {}),
     ...(request.folder_id !== undefined ? { folder_id: request.folder_id } : {}),
+    ...(request.agent_id !== undefined ? { agent_id: request.agent_id } : {}),
     ...(request.prompt_id !== undefined ? { prompt_id: request.prompt_id } : {}),
   }
 }
@@ -155,6 +156,7 @@ export async function updateConversationMeta(
   patch: {
     title?: string
     folder_id?: string | null
+    agent_id?: string | null
     is_pinned?: boolean
     is_archived?: boolean
     mode?: 'agent' | 'rag'
@@ -251,6 +253,7 @@ export async function moveConversationFolder(
 export async function createConversationApi(payload: {
   title?: string
   folder_id?: string | null
+  agent_id?: string | null
   mode?: 'agent' | 'rag'
   kb_ids?: string[]
   create_artifact?: boolean

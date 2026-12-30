@@ -37,6 +37,7 @@ AUDIT_CATEGORY_LABELS: dict[str, str] = {
 TRACE_MODE_LABELS: dict[str, str] = {
     "agent": "Agent 智能体",
     "agent_resume": "HITL 审批续跑",
+    "agent_playground": "智能体沙盒调试",
     "rag": "RAG 检索问答",
     "prompt": "提示词调试",
     "prompt_compare": "提示词双模型对比",
@@ -94,6 +95,12 @@ _ACTION_LABELS: dict[str, str] = {
     "agent_profile.create": "创建智能体配置",
     "agent_profile.update": "更新智能体配置",
     "agent_profile.delete": "删除智能体配置",
+    "agent_profile.publish": "发布智能体版本",
+    "agent_profile.rollback": "回滚智能体版本",
+    "agent_profile.status": "切换智能体启停状态",
+    "agent_profile.set_default": "切换默认智能体",
+    "agent_profile.clone": "克隆智能体配置",
+    "agent_profile.import": "导入智能体配置",
     "mcp_server.create": "创建 MCP 服务",
     "mcp_server.update": "更新 MCP 服务",
     "mcp_server.delete": "删除 MCP 服务",
@@ -306,17 +313,22 @@ def normalize_trace_spans(r: LlmUsageLog) -> list[dict[str, Any]]:
 def _serialize_trace_item(
     r: LlmUsageLog,
     key_meta: dict[str, tuple[str, str]] | None = None,
+    agent_map: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     km = (key_meta or {}).get(r.api_key_id or "", ("", ""))
     detail = r.trace_detail if isinstance(r.trace_detail, dict) else {}
     spans = detail.get("spans") if isinstance(detail.get("spans"), list) else []
     span_count = len(spans) if len(spans) > 0 else 1
+    aid = getattr(r, "agent_id", None)
+    aname = (agent_map or {}).get(aid or "", "") or str(detail.get("agent_name") or "")
     return {
         "id": f"tr-{r.id}",
         "raw_id": r.id,
         "timestamp": r.created_at.isoformat() if r.created_at else "",
         "username": r.username,
         "conversation_id": r.conversation_id,
+        "agent_id": aid,
+        "agent_name": aname or None,
         "prompt_id": r.prompt_id,
         "api_key_id": r.api_key_id,
         "api_key_name": km[0] or None,
@@ -401,6 +413,7 @@ async def record_llm_usage(
     tool_calls_count: int = 0,
     status: str = "ok",
     error_message: str = "",
+    agent_id: str | None = None,
     prompt_id: str | None = None,
     api_key_id: str | None = None,
     request_id: str | None = None,
@@ -408,7 +421,7 @@ async def record_llm_usage(
     response_preview: str = "",
     trace_detail: dict[str, Any] | None = None,
     cost_usd_micros: int = 0,
-) -> None:
+) -> str | None:
     total = total_tokens or (prompt_tokens + completion_tokens)
     if cost_usd_micros > 0:
         est_cost = cost_usd_micros
@@ -419,10 +432,12 @@ async def record_llm_usage(
             db, model, prompt_tokens, completion_tokens
         )
     req_id = request_id if request_id is not None else get_request_id()
+    clean_agent_id = (agent_id or "").strip() or None
     log = LlmUsageLog(
         user_id=user_id,
         username=username,
         conversation_id=conversation_id,
+        agent_id=clean_agent_id,
         prompt_id=prompt_id,
         api_key_id=api_key_id,
         request_id=(req_id or "")[:64],
@@ -444,12 +459,14 @@ async def record_llm_usage(
     )
     db.add(log)
     await db.commit()
+    trace_id: str | None = None
     try:
         await db.refresh(log)
+        trace_id = f"tr-{log.id}"
         await redis_manager.publish_telemetry_event(
             "trace_created",
             {
-                "id": f"tr-{log.id}",
+                "id": trace_id,
                 "raw_id": log.id,
                 "username": log.username,
                 "mode": log.mode,
@@ -457,6 +474,7 @@ async def record_llm_usage(
                 "status": log.status,
                 "total_tokens": int(log.total_tokens or 0),
                 "latency_ms": int(log.latency_ms or 0),
+                "agent_id": log.agent_id,
                 "api_key_id": log.api_key_id,
                 "query_preview": log.query_preview or "",
                 "timestamp": log.created_at.isoformat() if log.created_at else "",
@@ -464,6 +482,7 @@ async def record_llm_usage(
         )
     except Exception:
         pass
+    return trace_id
 
 
 async def get_telemetry_meta(db: AsyncSession) -> dict[str, Any]:
@@ -687,6 +706,20 @@ async def _load_api_key_meta_map(
     return {str(kr[0]): (str(kr[1]), str(kr[2])) for kr in rows}
 
 
+async def _load_agent_name_map(
+    db: AsyncSession, agent_ids: list[str]
+) -> dict[str, str]:
+    clean = [aid for aid in {str(x).strip() for x in agent_ids if x} if aid]
+    if not clean:
+        return {}
+    from app.models.platform import AgentProfile
+
+    rows = (
+        await db.execute(select(AgentProfile.id, AgentProfile.name).where(AgentProfile.id.in_(clean)))
+    ).all()
+    return {str(aid): str(aname) for aid, aname in rows}
+
+
 async def list_usage_logs(
     db: AsyncSession,
     *,
@@ -862,6 +895,7 @@ def _apply_trace_base_stmt(
     api_key_id: str = "",
     source: str = "",
     conversation_id: str = "",
+    agent_id: str = "",
     request_id: str = "",
     days: int | None = None,
     start_time: str = "",
@@ -896,6 +930,8 @@ def _apply_trace_base_stmt(
         stmt = stmt.where(LlmUsageLog.api_key_id.is_(None))
     if conversation_id:
         stmt = stmt.where(LlmUsageLog.conversation_id == conversation_id)
+    if agent_id:
+        stmt = stmt.where(LlmUsageLog.agent_id == agent_id)
     if request_id:
         stmt = stmt.where(LlmUsageLog.request_id == request_id)
 
@@ -923,6 +959,7 @@ async def list_traces(
     api_key_id: str = "",
     source: str = "",
     conversation_id: str = "",
+    agent_id: str = "",
     request_id: str = "",
     days: int | None = None,
     start_time: str = "",
@@ -941,6 +978,7 @@ async def list_traces(
         api_key_id=api_key_id,
         source=source,
         conversation_id=conversation_id,
+        agent_id=agent_id,
         request_id=request_id,
         days=days,
         start_time=start_time,
@@ -1030,12 +1068,14 @@ async def list_traces(
 
     key_ids = list({r.api_key_id for r in rows if r.api_key_id})
     key_meta = await _load_api_key_meta_map(db, key_ids)
+    agent_ids = list({str(r.agent_id) for r in rows if getattr(r, "agent_id", None)})
+    agent_map = await _load_agent_name_map(db, agent_ids)
 
     return {
         "total": total,
         "page": safe_page,
         "page_size": safe_size,
-        "items": [_serialize_trace_item(r, key_meta) for r in rows],
+        "items": [_serialize_trace_item(r, key_meta, agent_map) for r in rows],
         "stats": stats,
     }
 
@@ -1047,7 +1087,10 @@ async def get_trace_detail(db: AsyncSession, trace_id: str | int) -> dict[str, A
         raise NotFoundError("追踪记录不存在", code="TRACE_NOT_FOUND")
 
     key_meta = await _load_api_key_meta_map(db, [row.api_key_id] if row.api_key_id else [])
-    item = _serialize_trace_item(row, key_meta)
+    agent_map = await _load_agent_name_map(
+        db, [str(row.agent_id)] if getattr(row, "agent_id", None) else []
+    )
+    item = _serialize_trace_item(row, key_meta, agent_map)
     item["spans"] = normalize_trace_spans(row)
 
     detail = row.trace_detail if isinstance(row.trace_detail, dict) else {}
@@ -1213,6 +1256,7 @@ async def export_traces(
         api_key_id=filters.get("api_key_id", ""),
         source=filters.get("source", ""),
         conversation_id=filters.get("conversation_id", ""),
+        agent_id=filters.get("agent_id", ""),
         request_id=filters.get("request_id", ""),
         days=filters.get("days"),
         start_time=filters.get("start_time", ""),
@@ -1235,7 +1279,9 @@ async def export_traces(
     ).scalars().all()
     key_ids = list({r.api_key_id for r in rows if r.api_key_id})
     key_meta = await _load_api_key_meta_map(db, key_ids)
-    items = [_serialize_trace_item(r, key_meta) for r in rows]
+    agent_ids = list({str(r.agent_id) for r in rows if getattr(r, "agent_id", None)})
+    agent_map = await _load_agent_name_map(db, agent_ids)
+    items = [_serialize_trace_item(r, key_meta, agent_map) for r in rows]
 
     stamp = datetime.now(UTC).strftime("%Y%m%d_%H%M%S")
     if (fmt or "csv").lower() == "jsonl":

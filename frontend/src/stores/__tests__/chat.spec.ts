@@ -11,12 +11,14 @@ type StreamCallbacks = {
 
 let activeCallbacks: StreamCallbacks | null = null
 let resumeCallbacks: StreamCallbacks | null = null
+const mockCreateChatStream = vi.fn<(req: Record<string, unknown>) => void>()
 
 const mockCreateConversationApi =
   vi.fn<
     (payload: {
       title?: string
       folder_id?: string | null
+      agent_id?: string | null
       mode?: 'agent' | 'rag'
       kb_ids?: string[]
       create_artifact?: boolean
@@ -38,12 +40,13 @@ const mockRegenerateConversationTitle = vi.fn().mockResolvedValue('AI 新标题'
 
 vi.mock('@/api/chat', () => ({
   createChatStream: (
-    _req: unknown,
+    req: Record<string, unknown>,
     onEvent: (ev: SSEEvent) => void,
     onError: (err: Error) => void,
     onComplete: () => void,
     onAbort?: () => void,
   ) => {
+    mockCreateChatStream(req)
     const controller = new AbortController()
     activeCallbacks = { onEvent, onError, onComplete, onAbort }
     controller.signal.addEventListener('abort', () => {
@@ -304,5 +307,53 @@ describe('chat store streaming isolation & folder lifecycle', () => {
     chat.conversations[0].folder_id = 'f-del'
     chat.applyFolderDeletionLocally('f-del', 'delete_conversations')
     expect(chat.conversations).toHaveLength(1)
+  })
+
+  it('propagates agent_id in sendMessage, createNewConversation, and switchConversationAgent', async () => {
+    const chat = useChatStore()
+    chat.setSelectedAgent('ag-hr')
+
+    mockCreateConversationApi.mockResolvedValueOnce({
+      conversation_id: 'conv-ag',
+      folder_id: null,
+      agent_id: 'ag-hr',
+      title: '新对话',
+      mode: 'agent',
+      kb_ids: [],
+      is_pinned: false,
+      is_archived: false,
+      message_count: 0,
+      latest: '2026-12-30T08:00:00Z',
+    })
+
+    const createdId = await chat.createNewConversation({ title: '新对话' })
+    expect(mockCreateConversationApi).toHaveBeenCalledWith({
+      title: '新对话',
+      folder_id: null,
+      agent_id: 'ag-hr',
+      mode: 'agent',
+      kb_ids: [],
+      create_artifact: true,
+    })
+    expect(createdId).toBe('conv-ag')
+
+    const p = chat.sendMessage('年假怎么算？', true)
+    expect(mockCreateChatStream).toHaveBeenCalledWith(
+      expect.objectContaining({ agent_id: 'ag-hr' }),
+    )
+    activeCallbacks?.onEvent({ event: 'done', data: createdId })
+    await p
+
+    mockUpdateConversationMeta.mockResolvedValueOnce({
+      conversation_id: 'conv-ag',
+      folder_id: null,
+      agent_id: 'ag-legal',
+      title: '新对话',
+      latest: '2026-12-30T08:01:00Z',
+    })
+    await chat.switchConversationAgent('conv-ag', 'ag-legal')
+    expect(mockUpdateConversationMeta).toHaveBeenCalledWith('conv-ag', { agent_id: 'ag-legal' })
+    expect(chat.selectedAgentId).toBe('ag-legal')
+    expect(chat.conversations.find((c) => c.id === 'conv-ag')?.agent_id).toBe('ag-legal')
   })
 })
