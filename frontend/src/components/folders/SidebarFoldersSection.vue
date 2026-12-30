@@ -647,7 +647,7 @@ async function handleUncatDrop(event: DragEvent) {
           type="button"
           aria-label="对话文件夹"
           title="对话文件夹"
-          class="mx-auto flex size-9 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-all duration-150 hover:bg-accent/60 hover:text-foreground active:scale-[0.98]"
+          class="mx-auto flex size-8 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-all duration-150 hover:bg-accent/60 hover:text-foreground active:scale-[0.98]"
         >
           <FolderIcon class="size-4" />
         </button>

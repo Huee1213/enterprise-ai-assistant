@@ -328,7 +328,7 @@ onUnmounted(() => {
   <div class="flex h-screen w-screen overflow-hidden bg-background text-foreground">
     <!-- Left Sidebar -->
     <aside
-      class="flex h-full shrink-0 flex-col border-r border-border bg-sidebar transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]"
+      class="flex h-full shrink-0 flex-col overflow-hidden border-r border-border bg-sidebar transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)]"
       :class="sidebarCollapsed ? 'w-[60px]' : 'w-[252px]'"
     >
       <!-- Brand -->
@@ -382,13 +382,13 @@ onUnmounted(() => {
           新建对话
         </Button>
       </div>
-      <div v-else class="flex flex-col items-center gap-1.5 pb-2.5">
+      <div v-else class="flex flex-col items-center gap-1.5 pb-2">
         <Tooltip>
           <TooltipTrigger as-child>
             <Button
               variant="ghost"
               size="icon-sm"
-              class="size-9 rounded-lg text-muted-foreground hover:text-foreground"
+              class="size-8 rounded-lg text-muted-foreground hover:text-foreground"
               aria-label="展开侧栏"
               @click="sidebarCollapsed = false"
             >
@@ -402,7 +402,7 @@ onUnmounted(() => {
             <Button
               variant="secondary"
               size="icon-sm"
-              class="size-9 rounded-full bg-surface-pill hover:bg-accent"
+              class="size-8 rounded-full bg-surface-pill hover:bg-accent"
               :disabled="creatingChat"
               aria-label="新建对话"
               @click="handleNewChat"
@@ -416,8 +416,8 @@ onUnmounted(() => {
 
       <!-- Nav Scroll -->
       <nav
-        class="flex-1 overflow-y-auto py-1"
-        :class="sidebarCollapsed ? 'space-y-1.5 px-0' : 'space-y-4 px-2.5'"
+        class="flex-1 overflow-x-hidden overflow-y-auto py-1"
+        :class="sidebarCollapsed ? 'scrollbar-none space-y-1 px-0' : 'space-y-4 px-2.5'"
       >
         <!-- Create -->
         <div class="space-y-0.5">
@@ -437,7 +437,7 @@ onUnmounted(() => {
                 class="flex items-center rounded-lg text-[13px] transition-all duration-150 active:scale-[0.98]"
                 :class="[
                   sidebarCollapsed
-                    ? 'mx-auto size-9 justify-center p-0'
+                    ? 'mx-auto size-8 justify-center p-0'
                     : 'w-full gap-2.5 px-2 py-1.5',
                   isActive(item.path)
                     ? 'bg-accent font-medium text-foreground'
@@ -470,7 +470,7 @@ onUnmounted(() => {
         <div class="collapse-grid" :data-open="visibleManageItems.length > 0">
           <div class="collapse-inner">
             <div class="space-y-0.5">
-              <div v-if="sidebarCollapsed" class="mx-auto my-1.5 h-px w-5 bg-border/80" />
+              <div v-if="sidebarCollapsed" class="mx-auto my-1 h-px w-5 bg-border/80" />
               <p
                 v-if="!sidebarCollapsed"
                 class="px-2 pb-1 text-[11px] font-medium text-muted-foreground"
@@ -487,7 +487,7 @@ onUnmounted(() => {
                     class="flex items-center rounded-lg text-[13px] transition-all duration-150 active:scale-[0.98]"
                     :class="[
                       sidebarCollapsed
-                        ? 'mx-auto size-9 justify-center p-0'
+                        ? 'mx-auto size-8 justify-center p-0'
                         : 'w-full gap-2.5 px-2 py-1.5',
                       isActive(item.path)
                         ? 'bg-accent font-medium text-foreground'
@@ -516,7 +516,7 @@ onUnmounted(() => {
         <div class="collapse-grid" :data-open="visibleOptimizeItems.length > 0">
           <div class="collapse-inner">
             <div class="space-y-0.5">
-              <div v-if="sidebarCollapsed" class="mx-auto my-1.5 h-px w-5 bg-border/80" />
+              <div v-if="sidebarCollapsed" class="mx-auto my-1 h-px w-5 bg-border/80" />
               <p
                 v-if="!sidebarCollapsed"
                 class="px-2 pb-1 text-[11px] font-medium text-muted-foreground"
@@ -533,7 +533,7 @@ onUnmounted(() => {
                     class="flex items-center rounded-lg text-[13px] transition-all duration-150 active:scale-[0.98]"
                     :class="[
                       sidebarCollapsed
-                        ? 'mx-auto size-9 justify-center p-0'
+                        ? 'mx-auto size-8 justify-center p-0'
                         : 'w-full gap-2.5 px-2 py-1.5',
                       isActive(item.path)
                         ? 'bg-accent font-medium text-foreground'
@@ -588,7 +588,7 @@ onUnmounted(() => {
           <span class="font-mono text-[11px] text-muted-foreground">{{ appVersionLabel }}</span>
         </button>
       </div>
-      <div v-else class="flex shrink-0 flex-col items-center gap-2 border-t border-border py-2.5">
+      <div v-else class="flex shrink-0 flex-col items-center gap-1.5 border-t border-border py-2">
         <SidebarStatusCard
           collapsed
           :workspaces-payload="workspacesQuery.data.value ?? null"
@@ -603,7 +603,7 @@ onUnmounted(() => {
           <TooltipTrigger as-child>
             <button
               aria-label="系统设置"
-              class="mx-auto flex size-9 items-center justify-center rounded-lg transition-all duration-150 active:scale-[0.98]"
+              class="mx-auto flex size-8 items-center justify-center rounded-lg transition-all duration-150 active:scale-[0.98]"
               :class="
                 isActive('/settings')
                   ? 'bg-accent text-foreground'

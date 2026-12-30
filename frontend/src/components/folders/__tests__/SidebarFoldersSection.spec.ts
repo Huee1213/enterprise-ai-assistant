@@ -243,6 +243,7 @@ describe('SidebarFoldersSection', () => {
     const collapsedWrapper = mountSection(true)
     const trigger = collapsedWrapper.find('button[aria-label="对话文件夹"]')
     expect(trigger.exists()).toBe(true)
+    expect(trigger.classes()).toContain('size-8')
     collapsedWrapper.unmount()
   })
 })

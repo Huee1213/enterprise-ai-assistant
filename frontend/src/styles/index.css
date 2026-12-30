@@ -561,6 +561,14 @@ textarea::-webkit-scrollbar-thumb:hover {
   scrollbar-color: color-mix(in srgb, currentColor 14%, transparent) transparent;
 }
 
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
 /* Unified Vue Transition system */
 .fade-enter-active,
 .fade-leave-active {
