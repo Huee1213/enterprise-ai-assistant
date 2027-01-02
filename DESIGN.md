@@ -100,6 +100,7 @@
 
 ### 4.2 页面容器宽度与分栏阶梯
 
+- **登录门户（`LoginView`）**：桌面端 `lg:grid-cols-[minmax(440px,1.08fr)_1fr]` 左右分栏（左侧 `bg-sidebar` + `.login-grid-bg` 暖灰点阵底纹展示品牌徽标、版本、默认工作空间、3 张单色核心能力卡、动态安全基线胶囊与非阻塞 `LoginServiceStatus` 6 项服务诊断 `Popover`；右侧 `bg-background` 居中 `max-w-[400px]` 聚焦表单，支持用户名/工号/唯一邮箱识别微角标、Caps Lock 大写锁定提示、「记住账号」与 `localStorage`/`sessionStorage` 双存储「保持登录」、场景提示条 `?reason=expired|revoked|logout`、安全原路回跳 `?redirect=`、剩余尝试次数与锁定倒计时 `tabular-nums`、脱敏在线设备摘要 `LoginConflictDialog` 及 `LoginHelpDialog` 帮助指引；移动端自动折叠为紧凑顶栏 + 表单）
 - **个人中心（`ProfileView`）**：`mx-auto max-w-5xl space-y-6`（顶部身份 Hero 卡片含 64px 可点击裁剪头像、在线点、角色徽章、安全评分微标与导出/设置按钮；桌面端 `lg:grid-cols-12` 左 3 列粘性菜单 + 右 9 列内容区，移动端横向胶囊标签；支持 `?tab=basic|security|ai|usage|api-keys`，内置 HTML5 `<canvas>` 256×256 头像裁剪弹窗、改密强制校验旧密码与安全审计、AI 个性化回复指令与长期记忆集中治理、以及基于 `BaseEChart` 的个人每日 Token 折线与模型分布空心环图与三层配额条）
 - **系统设置（`SettingsView`）**：`mx-auto max-w-5xl px-6 py-6 sm:px-10 space-y-6`（桌面端 `lg:grid-cols-12` 左 3 列粘性分组导航 + 右 9 列内容区，移动端横向胶囊导航；按权限与视角分层展示，其中 `个人与账号` 分组面向全员提供「我的 API 密钥」受限自助管理页签并联动 `/profile` 个人中心）
 - **提示词中心（`PromptsHubView`）**：`mx-auto max-w-6xl px-6 py-6 sm:px-10 space-y-6`（标题栏与新建/导入入口、紧凑 AI 一键生成 Hero、4 张可点击联动 KPI 卡片、状态/分类/可见性/排序筛选栏、含置顶/可见性/变量数/智能体绑定徽章的富卡片网格、克隆/导出/归档及引用保护删除确认弹窗）。
@@ -158,7 +159,7 @@
 
 ## 7. 动效、无障碍与代码约束
 
-- **动效系统**：统一复用 `src/styles/index.css` 的运动令牌（`--ease-out-expo`、`--dur-fast: 150ms`、`--dur-base: 220ms`、`--dur-slow: 300ms`）、CSS 关键帧与 Vue Transition / TransitionGroup（`fade`、`page`、`view-fade` 非阻塞路由并发切换、`panel-fade`、`slide-down`、`scale-fade`、`drawer-right`、`list`、`chip`、`icon-swap`、`msg-in`、`collapse-grid`、`animate-canvas-in`、`animate-canvas-pulse`、`animate-bar-grow`、`animate-collapsible-down/up`）；工作台启用路由空闲/悬停预加载与顶栏延迟进度条，文档画布支持打开/关闭/展开全屏/还原分栏四态平滑过渡（`data-canvas-motion`），并配备主题切换全局过渡（`html.theme-transitioning`）、ECharts 进场/更新动画及控件按压反馈（`active:scale-[0.97]`）；全局支持 `@media (prefers-reduced-motion: reduce)` 降级。
+- **动效系统**：统一复用 `src/styles/index.css` 的运动令牌（`--ease-out-expo`、`--dur-fast: 150ms`、`--dur-base: 220ms`、`--dur-slow: 300ms`）、CSS 关键帧与 Vue Transition / TransitionGroup（`fade`、`page`、`view-fade` 非阻塞路由并发切换、`panel-fade`、`slide-down`、`scale-fade`、`drawer-right`、`list`、`chip`、`icon-swap`、`msg-in`、`collapse-grid`、`animate-canvas-in`、`animate-canvas-pulse`、`animate-bar-grow`、`animate-collapsible-down/up`、`auth-curtain` / `auth-phase` 全局登录登出过渡帷幕、`auth-check-draw` 勾号路径描边、`auth-ring-expand` 单次扩散光晕、`auth-arc-spin` 精度圆弧、`login-stagger` 登录页错落入场）；工作台启用路由空闲/悬停预加载与顶栏延迟进度条，文档画布支持打开/关闭/展开全屏/还原分栏四态平滑过渡（`data-canvas-motion`），并配备主题切换全局过渡（`html.theme-transitioning`）、ECharts 进场/更新动画及控件按压反馈（`active:scale-[0.97]`）；全局支持 `@media (prefers-reduced-motion: reduce)` 降级。
 - **无障碍与键盘体验**：
   - 仅图标按钮必须具备 `aria-label` 与必要 `title`。
   - 全局支持 `⌘K` / `Ctrl+K` 唤起命令面板、`ESC` 关闭浮层。

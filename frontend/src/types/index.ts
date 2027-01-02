@@ -2823,3 +2823,25 @@ export interface ConfigAuditItem {
   ip_address: string
   created_at: string
 }
+
+export interface PublicLoginConfig {
+  app_name: string
+  app_version: string
+  workspace_name: string
+  sso_conflict_enabled: boolean
+  supported_identifiers: string[]
+  access_token_expire_minutes: number
+  refresh_token_expire_days: number
+  login_max_attempts: number
+  login_lockout_seconds: number
+  password_min_length: number
+  password_max_length: number
+}
+
+export interface ActiveSessionSummary {
+  device_label: string
+  ip_masked: string
+  logged_in_at: string
+}
+
+export type LoginReason = 'expired' | 'revoked' | 'logout'

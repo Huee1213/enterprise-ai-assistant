@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlertTriangle, LogOut } from '@lucide/vue'
+import { AlertTriangle } from '@lucide/vue'
 import { useThemeStore } from '@/stores/theme'
 import { useAuthStore } from '@/stores/auth'
 import { onAuthExpired, onStaleSession } from '@/api/client'
+import { sanitizeRedirectPath } from '@/components/login/loginMeta'
+import AuthTransitionOverlay from '@/components/layout/AuthTransitionOverlay.vue'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { Toaster } from '@/components/ui/sonner'
 import {
@@ -27,10 +29,20 @@ const staleMessage = ref('该账户已在别处登录，请重新登录')
 let unsubStale: (() => void) | null = null
 let unsubExpired: (() => void) | null = null
 
+function buildLoginRedirectQuery(reason: 'revoked' | 'expired') {
+  const redirect = sanitizeRedirectPath(router.currentRoute.value.fullPath)
+  const query: Record<string, string> = { reason }
+  if (redirect !== '/') {
+    query.redirect = redirect
+  }
+  return { path: '/login', query }
+}
+
 function onStaleConfirm() {
   showStaleDialog.value = false
+  const target = buildLoginRedirectQuery('revoked')
   auth.clearAuth()
-  void router.replace('/login')
+  void router.replace(target)
 }
 
 onMounted(async () => {
@@ -42,9 +54,11 @@ onMounted(async () => {
   })
 
   unsubExpired = onAuthExpired(() => {
+    const isOnLogin = router.currentRoute.value.path === '/login'
+    const target = buildLoginRedirectQuery('expired')
     auth.clearAuth()
-    if (router.currentRoute.value.path !== '/login') {
-      void router.replace('/login')
+    if (!isOnLogin) {
+      void router.replace(target)
     }
   })
 
@@ -90,22 +104,12 @@ onUnmounted(() => {
       </AlertDialogContent>
     </AlertDialog>
 
-    <!-- Logout overlay -->
-    <Transition name="fade">
-      <div
-        v-if="auth.showLogoutOverlay"
-        class="fixed inset-0 z-[9999] flex items-center justify-center bg-background/80 backdrop-blur-sm"
-      >
-        <div class="flex flex-col items-center gap-3">
-          <LogOut class="size-7 animate-pulse text-muted-foreground" />
-          <p class="text-sm text-muted-foreground">正在退出...</p>
-        </div>
-      </div>
-    </Transition>
+    <!-- Unified login / logout transition curtain -->
+    <AuthTransitionOverlay />
 
     <div class="min-h-screen bg-background text-foreground">
       <router-view v-slot="{ Component }">
-        <Transition name="page" mode="out-in">
+        <Transition :name="auth.authTransition.visible ? '' : 'page'" mode="out-in">
           <component :is="Component" />
         </Transition>
       </router-view>

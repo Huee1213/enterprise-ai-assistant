@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.core.database import AsyncSessionLocal
-from app.core.exceptions import BadRequestError, ConflictError, NotFoundError, UnauthorizedError
+from app.core.exceptions import (
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    TooManyRequestsError,
+    UnauthorizedError,
+)
 from app.core.permissions import expand_permissions
-from app.core.redis import redis_manager
+from app.core.redis import LOGIN_IP_RL_PREFIX, redis_manager
 from app.core.security import (
     USERNAME_RE,
     create_access_token,
@@ -169,6 +176,114 @@ async def issue_tokens(
     }
 
 
+def _login_lock_key(identifier: str, ip_address: str) -> str:
+    raw = f"{identifier.strip().lower()}|{(ip_address or 'unknown').strip()}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _mask_ip(ip: str) -> str:
+    cleaned = (ip or "").strip()
+    if not cleaned:
+        return ""
+    if cleaned in ("127.0.0.1", "::1"):
+        return cleaned
+    if "." in cleaned and ":" not in cleaned:
+        parts = cleaned.split(".")
+        if len(parts) == 4:
+            return f"{parts[0]}.{parts[1]}.*.*"
+    if ":" in cleaned:
+        parts = [p for p in cleaned.split(":") if p]
+        if len(parts) >= 2:
+            return f"{parts[0]}:{parts[1]}::*"
+    return "***"
+
+
+def _parse_user_agent_summary(ua: str) -> str:
+    raw = (ua or "").strip()
+    if not raw:
+        return "未知设备"
+    lower = raw.lower()
+    if "windows" in lower:
+        os_name = "Windows"
+    elif "mac os" in lower or "macintosh" in lower:
+        os_name = "macOS"
+    elif "iphone" in lower or "ipad" in lower:
+        os_name = "iOS"
+    elif "android" in lower:
+        os_name = "Android"
+    elif "linux" in lower:
+        os_name = "Linux"
+    else:
+        os_name = "未知设备"
+
+    if "edg/" in lower:
+        browser = "Edge"
+    elif "chrome/" in lower:
+        browser = "Chrome"
+    elif "firefox/" in lower:
+        browser = "Firefox"
+    elif "safari/" in lower and "chrome/" not in lower:
+        browser = "Safari"
+    elif "curl" in lower or "python" in lower or "httpx" in lower:
+        browser = "API 客户端"
+    else:
+        browser = "浏览器"
+    return f"{browser} · {os_name}"
+
+
+async def _find_user_for_login(db: AsyncSession, identifier: str) -> User | None:
+    if not identifier:
+        return None
+    user = (
+        await db.execute(
+            select(User).where(or_(User.username == identifier, User.employee_id == identifier))
+        )
+    ).scalar_one_or_none()
+    if user is not None:
+        return user
+    if "@" in identifier:
+        rows = (
+            await db.execute(
+                select(User).where(func.lower(User.email) == identifier.lower()).limit(2)
+            )
+        ).scalars().all()
+        if len(rows) == 1:
+            return rows[0]
+    return None
+
+
+async def _get_active_session_summary(db: AsyncSession, user_id: str) -> dict[str, str] | None:
+    row: UserSession | None = None
+    active_jti = await redis_manager.get_active_access_jti(user_id)
+    if active_jti:
+        row = (
+            await db.execute(
+                select(UserSession)
+                .where(
+                    UserSession.user_id == user_id,
+                    UserSession.access_jti_hash == hash_token_jti(active_jti),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    if row is None:
+        row = (
+            await db.execute(
+                select(UserSession)
+                .where(UserSession.user_id == user_id, UserSession.is_revoked.is_(False))
+                .order_by(UserSession.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    if row is None:
+        return None
+    return {
+        "device_label": _parse_user_agent_summary(row.user_agent),
+        "ip_masked": _mask_ip(row.ip_address),
+        "logged_in_at": row.created_at.isoformat() if row.created_at else "",
+    }
+
+
 async def login(
     db: AsyncSession,
     username: str,
@@ -179,15 +294,81 @@ async def login(
     user_agent: str = "",
 ) -> dict[str, Any]:
     identifier = username.strip()
-    user = (
-        await db.execute(
-            select(User).where(or_(User.username == identifier, User.employee_id == identifier))
+    rl = await redis_manager.check_rate_limit_with_info(
+        f"{LOGIN_IP_RL_PREFIX}{ip_address or 'unknown'}",
+        settings.login_ip_rate_limit_per_min,
+        60,
+    )
+    if not rl["allowed"]:
+        retry_after = int(rl["retry_after"])
+        raise TooManyRequestsError(
+            "登录请求过于频繁，请稍后再试",
+            code="RATE_LIMITED",
+            headers={"Retry-After": str(retry_after)},
+            meta={"retry_after_seconds": retry_after},
         )
-    ).scalar_one_or_none()
-    if not user or not user.is_active:
-        raise UnauthorizedError("用户名或密码错误", code="INVALID_CREDENTIALS")
-    if not await verify_password(password, user.password_hash):
-        raise UnauthorizedError("用户名或密码错误", code="INVALID_CREDENTIALS")
+
+    lock_key = _login_lock_key(identifier, ip_address)
+    lock_ttl = await redis_manager.get_login_lock_ttl(lock_key)
+    if lock_ttl > 0:
+        locked_user = await _find_user_for_login(db, identifier)
+        exc = TooManyRequestsError(
+            f"连续登录失败次数过多，请 {lock_ttl} 秒后重试",
+            code="LOGIN_LOCKED",
+            headers={"Retry-After": str(lock_ttl)},
+            meta={
+                "retry_after_seconds": lock_ttl,
+                "max_attempts": settings.login_max_attempts,
+            },
+        )
+        if locked_user is not None:
+            exc._audit_user = {"id": locked_user.id, "username": locked_user.username}  # type: ignore[attr-defined]
+        raise exc
+
+    user = await _find_user_for_login(db, identifier)
+    password_ok = bool(user is not None and await verify_password(password, user.password_hash))
+    if not password_ok:
+        fail_info = await redis_manager.record_login_failure(
+            lock_key,
+            settings.login_max_attempts,
+            settings.login_attempt_window_seconds,
+            settings.login_lockout_seconds,
+        )
+        if fail_info["locked"]:
+            retry_after = int(fail_info["retry_after"])
+            exc = TooManyRequestsError(
+                f"连续登录失败次数过多，请 {retry_after} 秒后重试",
+                code="LOGIN_LOCKED",
+                headers={"Retry-After": str(retry_after)},
+                meta={
+                    "retry_after_seconds": retry_after,
+                    "max_attempts": settings.login_max_attempts,
+                    "just_locked": True,
+                },
+            )
+            if user is not None:
+                exc._audit_user = {"id": user.id, "username": user.username}  # type: ignore[attr-defined]
+            raise exc
+        err = UnauthorizedError(
+            "用户名或密码错误",
+            code="INVALID_CREDENTIALS",
+            meta={
+                "remaining_attempts": int(fail_info["remaining_attempts"]),
+                "max_attempts": settings.login_max_attempts,
+            },
+        )
+        if user is not None:
+            err._audit_user = {"id": user.id, "username": user.username}  # type: ignore[attr-defined]
+        raise err
+
+    assert user is not None
+    if not user.is_active:
+        await redis_manager.clear_login_failures(lock_key)
+        disabled_err = UnauthorizedError("该账号已被停用，请联系管理员", code="ACCOUNT_DISABLED")
+        disabled_err._audit_user = {"id": user.id, "username": user.username}  # type: ignore[attr-defined]
+        raise disabled_err
+
+    await redis_manager.clear_login_failures(lock_key)
 
     if not force and await redis_manager.has_active_session(user.id):
         from app.services import workspace_service
@@ -195,9 +376,34 @@ async def login(
         ws = await workspace_service.get_effective_workspace(db, user.id)
         sso_enabled = bool(ws.sso_conflict_enabled)
         if sso_enabled:
-            raise ConflictError("该账号已在别处登录，是否强制登录？", code="SESSION_CONFLICT")
+            active_session = await _get_active_session_summary(db, user.id)
+            raise ConflictError(
+                "该账号已在别处登录，是否强制登录？",
+                code="SESSION_CONFLICT",
+                meta={"active_session": active_session} if active_session else None,
+            )
 
     return await issue_tokens(db, user, ip_address=ip_address, user_agent=user_agent)
+
+
+async def get_public_login_config(db: AsyncSession) -> dict[str, Any]:
+    from app.services import workspace_service
+
+    rows = await workspace_service.ensure_default_workspaces(db)
+    default_ws = next((w for w in rows if w.is_default), rows[0])
+    return {
+        "app_name": settings.app_name,
+        "app_version": settings.app_version,
+        "workspace_name": default_ws.name,
+        "sso_conflict_enabled": bool(default_ws.sso_conflict_enabled),
+        "supported_identifiers": ["username", "employee_id", "email"],
+        "access_token_expire_minutes": settings.access_token_expire_minutes,
+        "refresh_token_expire_days": settings.refresh_token_expire_days,
+        "login_max_attempts": settings.login_max_attempts,
+        "login_lockout_seconds": settings.login_lockout_seconds,
+        "password_min_length": 8,
+        "password_max_length": 128,
+    }
 
 
 async def refresh_tokens(

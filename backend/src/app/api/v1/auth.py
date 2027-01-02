@@ -13,9 +13,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user, require_permission, require_super_admin
+from app.core.api_scopes import extract_client_ip
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.exceptions import BadRequestError, NotFoundError
+from app.core.exceptions import (
+    BadRequestError,
+    NotFoundError,
+    TooManyRequestsError,
+    UnauthorizedError,
+)
 from app.core.permissions import (
     PERM_ADMIN_MANAGE,
     PERM_ADMIN_VIEW,
@@ -29,6 +35,7 @@ from app.schemas import (
     ChangePasswordRequest,
     LoginRequest,
     PreferencesRequest,
+    PublicLoginConfigOut,
     RefreshRequest,
     RegisterUserRequest,
     TokenResponse,
@@ -45,44 +52,71 @@ ALLOWED_AVATAR_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
 
 
 def _client_info(request: Request) -> tuple[str, str]:
-    fwd = request.headers.get("x-forwarded-for", "")
-    ip = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "")
+    ip = extract_client_ip(request)
     ua = request.headers.get("user-agent", "")
     return ip, ua
 
 
-@router.post("/login", response_model=TokenResponse)
-async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+@router.get("/public-config", response_model=PublicLoginConfigOut)
+async def get_public_login_config(db: AsyncSession = Depends(get_db)):
+    return await auth_service.get_public_login_config(db)
+
+
+async def _handle_login(
+    db: AsyncSession, body: LoginRequest, request: Request, *, force: bool
+) -> dict[str, Any]:
     ip, ua = _client_info(request)
-    res = await auth_service.login(
-        db, body.username, body.password, force=False, ip_address=ip, user_agent=ua
-    )
+    try:
+        res = await auth_service.login(
+            db, body.username, body.password, force=force, ip_address=ip, user_agent=ua
+        )
+    except (UnauthorizedError, TooManyRequestsError) as exc:
+        audit_action = (
+            "auth.login_locked"
+            if exc.code in ("LOGIN_LOCKED", "RATE_LIMITED")
+            else "auth.login_failed"
+        )
+        audit_user = getattr(exc, "_audit_user", None)
+        detail: dict[str, Any] = {
+            "identifier": body.username.strip()[:100],
+            "reason": exc.code,
+            "force": force,
+        }
+        if isinstance(exc.meta, dict):
+            if "remaining_attempts" in exc.meta:
+                detail["remaining_attempts"] = exc.meta["remaining_attempts"]
+            if "retry_after_seconds" in exc.meta:
+                detail["retry_after_seconds"] = exc.meta["retry_after_seconds"]
+        await audit_service.record_audit(
+            db,
+            action=audit_action,
+            user=audit_user,
+            resource_type="user",
+            resource_id=(audit_user or {}).get("id", ""),
+            detail=detail,
+            request=request,
+        )
+        raise
+
     await audit_service.record_audit(
         db,
-        action="auth.login",
+        action="auth.force_login" if force else "auth.login",
         user=res["user"],
         resource_type="user",
         resource_id=res["user"]["id"],
         request=request,
     )
     return res
+
+
+@router.post("/login", response_model=TokenResponse)
+async def login(body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    return await _handle_login(db, body, request, force=False)
 
 
 @router.post("/force-login", response_model=TokenResponse)
 async def force_login(body: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
-    ip, ua = _client_info(request)
-    res = await auth_service.login(
-        db, body.username, body.password, force=True, ip_address=ip, user_agent=ua
-    )
-    await audit_service.record_audit(
-        db,
-        action="auth.force_login",
-        user=res["user"],
-        resource_type="user",
-        resource_id=res["user"]["id"],
-        request=request,
-    )
-    return res
+    return await _handle_login(db, body, request, force=True)
 
 
 @router.post("/refresh", response_model=TokenResponse)

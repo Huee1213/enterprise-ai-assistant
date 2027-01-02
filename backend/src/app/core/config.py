@@ -50,6 +50,10 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
+    login_max_attempts: int = 5
+    login_lockout_seconds: int = 300
+    login_attempt_window_seconds: int = 600
+    login_ip_rate_limit_per_min: int = 30
 
     # Reverse-proxy trust (number of trusted proxies appending to X-Forwarded-For)
     trust_proxy_headers: bool = True

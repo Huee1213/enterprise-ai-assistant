@@ -28,6 +28,9 @@ JOBS_EVENTS_CHANNEL = "jobs:events"
 JOB_CANCEL_KEY_PREFIX = "job:cancel:"
 WORKER_NODE_PREFIX = "worker:node:"
 API_KEY_RATELIMIT_PREFIX = "ratelimit:apikey:"
+LOGIN_FAIL_PREFIX = "auth:login_fail:"
+LOGIN_LOCK_PREFIX = "auth:login_lock:"
+LOGIN_IP_RL_PREFIX = "ratelimit:login_ip:"
 TELEMETRY_EVENTS_CHANNEL = "telemetry:events"
 
 
@@ -196,6 +199,64 @@ class RedisManager:
     async def touch_user_online(self, user_id: str, ttl_seconds: int = 300) -> None:
         try:
             await self.get_client().setex(f"{ONLINE_KEY_PREFIX}{user_id}", ttl_seconds, "1")
+        except Exception:
+            pass
+
+    # ── Login brute-force protection ──────────────────────────────────────
+
+    async def get_login_lock_ttl(self, key_id: str) -> int:
+        try:
+            ttl = await self.get_client().ttl(f"{LOGIN_LOCK_PREFIX}{key_id}")
+            return max(0, int(ttl)) if ttl is not None and int(ttl) > 0 else 0
+        except Exception:
+            return 0
+
+    async def record_login_failure(
+        self,
+        key_id: str,
+        max_attempts: int,
+        window_seconds: int,
+        lockout_seconds: int,
+    ) -> dict[str, Any]:
+        limit = max(1, int(max_attempts))
+        window = max(1, int(window_seconds))
+        lockout = max(1, int(lockout_seconds))
+        fail_key = f"{LOGIN_FAIL_PREFIX}{key_id}"
+        lock_key = f"{LOGIN_LOCK_PREFIX}{key_id}"
+        try:
+            r = self.get_client()
+            count = int(await r.incr(fail_key))
+            if count == 1 or int(await r.ttl(fail_key)) == -1:
+                await r.expire(fail_key, window)
+            if count >= limit:
+                await r.setex(lock_key, lockout, "1")
+                await r.delete(fail_key)
+                return {
+                    "locked": True,
+                    "attempts": count,
+                    "remaining_attempts": 0,
+                    "retry_after": lockout,
+                }
+            return {
+                "locked": False,
+                "attempts": count,
+                "remaining_attempts": max(0, limit - count),
+                "retry_after": 0,
+            }
+        except Exception:
+            return {
+                "locked": False,
+                "attempts": 0,
+                "remaining_attempts": limit,
+                "retry_after": 0,
+            }
+
+    async def clear_login_failures(self, key_id: str) -> None:
+        try:
+            await self.get_client().delete(
+                f"{LOGIN_FAIL_PREFIX}{key_id}",
+                f"{LOGIN_LOCK_PREFIX}{key_id}",
+            )
         except Exception:
             pass
 

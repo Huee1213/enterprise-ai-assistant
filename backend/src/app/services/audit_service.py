@@ -13,6 +13,7 @@ from fastapi import Request
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.api_scopes import extract_client_ip
 from app.core.exceptions import BadRequestError, NotFoundError
 from app.core.logging import get_request_id
 from app.core.redis import redis_manager
@@ -50,6 +51,8 @@ TRACE_MODE_LABELS: dict[str, str] = {
 _ACTION_LABELS: dict[str, str] = {
     "auth.login": "账号登录",
     "auth.force_login": "强制接管登录",
+    "auth.login_failed": "登录失败",
+    "auth.login_locked": "登录触发风控锁定",
     "auth.logout": "退出登录",
     "auth.session_revoke": "撤销会话",
     "auth.sessions_revoke_other": "撤销其他会话",
@@ -160,6 +163,7 @@ _HIGH_RISK_TOKENS = (
     "reset",
     "cleanup",
     "purge",
+    "login_locked",
 )
 _MEDIUM_RISK_TOKENS = (
     "create",
@@ -170,6 +174,7 @@ _MEDIUM_RISK_TOKENS = (
     "disable",
     "enable",
     "force_login",
+    "login_failed",
     "password",
     "remove",
     "upload",
@@ -387,10 +392,7 @@ async def record_audit(
     request: Request | None = None,
     commit: bool = True,
 ) -> None:
-    ip = ""
-    if request is not None:
-        fwd = request.headers.get("x-forwarded-for", "")
-        ip = fwd.split(",")[0].strip() if fwd else (request.client.host if request.client else "")
+    ip = extract_client_ip(request) if request is not None else ""
     entry = AuditLog(
         user_id=(user or {}).get("user_id") or (user or {}).get("id"),
         username=(user or {}).get("username", ""),

@@ -1,5 +1,10 @@
 import apiClient from './client'
-import type { UserPreferences, UserSessionItem } from '@/types'
+import type { PublicLoginConfig, UserPreferences, UserSessionItem } from '@/types'
+
+export async function fetchPublicLoginConfig(): Promise<PublicLoginConfig> {
+  const { data } = await apiClient.get<PublicLoginConfig>('/auth/public-config')
+  return data
+}
 
 export async function fetchPreferences(): Promise<UserPreferences> {
   const { data } = await apiClient.get<{ preferences?: UserPreferences }>('/auth/preferences')

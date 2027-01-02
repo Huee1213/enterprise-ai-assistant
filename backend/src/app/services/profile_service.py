@@ -560,7 +560,13 @@ async def list_personal_security_logs(
     stmt = select(AuditLog).where(AuditLog.user_id == user_id)
     act = (action or "").strip()
     if act:
-        if act.endswith("."):
+        if act == "auth.login":
+            stmt = stmt.where(
+                AuditLog.action.in_(
+                    ("auth.login", "auth.force_login", "auth.login_failed", "auth.login_locked")
+                )
+            )
+        elif act.endswith("."):
             stmt = stmt.where(AuditLog.action.like(f"{act}%"))
         else:
             stmt = stmt.where(AuditLog.action == act)

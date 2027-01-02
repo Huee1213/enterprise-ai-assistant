@@ -664,3 +664,211 @@ async def test_per_workspace_sso_conflict_policy(client: AsyncClient) -> None:
     )
     assert login2.status_code == 200
 
+
+async def test_public_login_config(client: AsyncClient) -> None:
+    resp = await client.get("/api/v1/auth/public-config")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["app_name"]
+    assert data["app_version"]
+    assert data["workspace_name"] == "默认企业空间"
+    assert isinstance(data["sso_conflict_enabled"], bool)
+    assert data["supported_identifiers"] == ["username", "employee_id", "email"]
+    assert data["login_max_attempts"] == 5
+    assert data["login_lockout_seconds"] == 300
+
+
+async def test_email_login_unique_and_duplicate_rejection(client: AsyncClient) -> None:
+    admin_auth = await login_as(client)
+    hdr = {"Authorization": f"Bearer {admin_auth['access_token']}"}
+
+    r1 = await client.post(
+        "/api/v1/users",
+        headers=hdr,
+        json={
+            "username": "email_u1",
+            "password": "EmailPass@123",
+            "display_name": "邮箱用户1",
+            "email": "Alice.Zhang@Corp.com",
+        },
+    )
+    assert r1.status_code == 201
+
+    # Case-insensitive unique email login succeeds
+    ok = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "alice.zhang@corp.com", "password": "EmailPass@123"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["user"]["username"] == "email_u1"
+
+    # Second user sharing same email disables ambiguous email login
+    r2 = await client.post(
+        "/api/v1/users",
+        headers=hdr,
+        json={
+            "username": "email_u2",
+            "password": "EmailPass@123",
+            "display_name": "邮箱用户2",
+            "email": "alice.zhang@corp.com",
+        },
+    )
+    assert r2.status_code == 201
+
+    dup = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "alice.zhang@corp.com", "password": "EmailPass@123"},
+    )
+    assert dup.status_code == 401
+    assert dup.json()["code"] == "INVALID_CREDENTIALS"
+
+
+async def test_login_lockout_audit_and_reset_on_success(client: AsyncClient) -> None:
+    admin_auth = await login_as(client)
+    hdr = {"Authorization": f"Bearer {admin_auth['access_token']}"}
+    await client.post(
+        "/api/v1/users",
+        headers=hdr,
+        json={
+            "username": "lock_user",
+            "password": "LockPass@123",
+            "display_name": "锁定测试",
+        },
+    )
+
+    # First 4 failures return remaining_attempts
+    for idx in range(4):
+        r = await client.post(
+            "/api/v1/auth/login",
+            json={"username": "lock_user", "password": "WrongPassword!1"},
+        )
+        assert r.status_code == 401
+        body = r.json()
+        assert body["code"] == "INVALID_CREDENTIALS"
+        assert body["meta"]["remaining_attempts"] == 4 - idx
+
+    # 5th failure locks account
+    r5 = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "lock_user", "password": "WrongPassword!1"},
+    )
+    assert r5.status_code == 429
+    assert r5.json()["code"] == "LOGIN_LOCKED"
+    assert int(r5.headers["retry-after"]) > 0
+    assert r5.json()["meta"]["retry_after_seconds"] > 0
+
+    # Even valid password is blocked while locked
+    r_blocked = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "lock_user", "password": "LockPass@123"},
+    )
+    assert r_blocked.status_code == 429
+    assert r_blocked.json()["code"] == "LOGIN_LOCKED"
+
+    # Audit logs recorded without plaintext password
+    logs = await client.get("/api/v1/audit/logs?limit=20", headers=hdr)
+    assert logs.status_code == 200
+    items = logs.json()["items"]
+    actions = [item["action"] for item in items]
+    assert "auth.login_failed" in actions
+    assert "auth.login_locked" in actions
+    assert "WrongPassword!1" not in str(items)
+
+    # Successful login for another user resets failure counters
+    await client.post(
+        "/api/v1/auth/login",
+        json={"username": "admin", "password": "WrongPassword!2"},
+    )
+    ok_admin = await client.post(
+        "/api/v1/auth/force-login",
+        json={"username": "admin", "password": "Admin@123"},
+    )
+    assert ok_admin.status_code == 200
+    admin_hdr = {"Authorization": f"Bearer {ok_admin.json()['access_token']}"}
+    sec_logs = await client.get(
+        "/api/v1/auth/profile/security-logs?action=auth.login", headers=admin_hdr
+    )
+    assert sec_logs.status_code == 200
+    sec_actions = [item["action"] for item in sec_logs.json()]
+    assert "auth.login_failed" in sec_actions
+    assert "auth.force_login" in sec_actions
+
+
+async def test_disabled_user_and_conflict_session_summary(client: AsyncClient) -> None:
+    admin_auth = await login_as(client)
+    hdr = {"Authorization": f"Bearer {admin_auth['access_token']}"}
+    created = await client.post(
+        "/api/v1/users",
+        headers=hdr,
+        json={
+            "username": "summary_user",
+            "password": "SumPass@1234",
+            "display_name": "摘要测试",
+        },
+    )
+    assert created.status_code == 201
+    uid = created.json()["id"]
+
+    # First login with explicit User-Agent and X-Forwarded-For
+    first = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "summary_user", "password": "SumPass@1234"},
+        headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X) Chrome/130.0.0.0 Safari/537.36",
+            "X-Forwarded-For": "203.0.113.42",
+        },
+    )
+    assert first.status_code == 200
+
+    # Second login triggers 409 with masked active_session summary
+    conflict = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "summary_user", "password": "SumPass@1234"},
+    )
+    assert conflict.status_code == 409
+    c_body = conflict.json()
+    assert c_body["code"] == "SESSION_CONFLICT"
+    active_sess = c_body["meta"]["active_session"]
+    assert active_sess["device_label"] == "Chrome · macOS"
+    assert active_sess["ip_masked"] == "203.0.*.*"
+    assert active_sess["logged_in_at"]
+
+    # Disable user -> wrong password still yields INVALID_CREDENTIALS, valid password yields ACCOUNT_DISABLED
+    upd = await client.put(f"/api/v1/users/{uid}", headers=hdr, json={"is_active": False})
+    assert upd.status_code == 200
+
+    wrong_pw = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "summary_user", "password": "Wrong@12345"},
+    )
+    assert wrong_pw.status_code == 401
+    assert wrong_pw.json()["code"] == "INVALID_CREDENTIALS"
+
+    right_pw = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "summary_user", "password": "SumPass@1234"},
+    )
+    assert right_pw.status_code == 401
+    assert right_pw.json()["code"] == "ACCOUNT_DISABLED"
+
+
+async def test_login_ip_rate_limit(client: AsyncClient, monkeypatch) -> None:
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "login_ip_rate_limit_per_min", 3)
+    for _ in range(3):
+        r = await client.post(
+            "/api/v1/auth/login",
+            json={"username": "nobody_rl", "password": "WrongPass@123"},
+        )
+        assert r.status_code == 401
+
+    blocked = await client.post(
+        "/api/v1/auth/login",
+        json={"username": "nobody_rl", "password": "WrongPass@123"},
+    )
+    assert blocked.status_code == 429
+    assert blocked.json()["code"] == "RATE_LIMITED"
+    assert int(blocked.headers["retry-after"]) > 0
+
+

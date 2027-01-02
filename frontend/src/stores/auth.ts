@@ -1,10 +1,34 @@
 import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import apiClient, { clearStoredTokens, getStoredToken, setStoredTokens } from '@/api/client'
-import router from '@/router'
+import router, { prefetchRoute } from '@/router'
 import type { UserInfo } from '@/types'
 
 export type User = UserInfo
+
+export type AuthTransitionMode = 'login' | 'logout'
+export type AuthTransitionPhase = 'verifying' | 'done'
+
+export interface AuthTransitionState {
+  visible: boolean
+  mode: AuthTransitionMode
+  phase: AuthTransitionPhase
+  userName: string
+  workspaceName: string
+  targetPath: string
+}
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function waitMs(ms: number): Promise<void> {
+  if (ms <= 0 || prefersReducedMotion()) return Promise.resolve()
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
 const PERMISSION_ALIASES: Record<string, string[]> = {
   'documents.view': ['knowledge.view'],
@@ -25,7 +49,17 @@ const GROUP_ALIASES: Record<string, string[]> = {
 export const useAuthStore = defineStore('auth', () => {
   const token = ref(getStoredToken())
   const user = ref<UserInfo | null>(null)
-  const showLogoutOverlay = ref(false)
+  const authTransition = ref<AuthTransitionState>({
+    visible: false,
+    mode: 'login',
+    phase: 'done',
+    userName: '',
+    workspaceName: '',
+    targetPath: '/',
+  })
+  const showLogoutOverlay = computed(
+    () => authTransition.value.visible && authTransition.value.mode === 'logout',
+  )
   const previewMemberMode = ref(false)
 
   const isLoggedIn = computed(() => !!token.value && !!user.value)
@@ -73,11 +107,11 @@ export const useAuthStore = defineStore('auth', () => {
       hasGroupPermission('system.admins'),
   )
 
-  function setAuth(t: string, u: UserInfo, refreshToken?: string) {
+  function setAuth(t: string, u: UserInfo, refreshToken?: string, persist?: boolean) {
     token.value = t
     user.value = u
     previewMemberMode.value = false
-    setStoredTokens(t, refreshToken)
+    setStoredTokens(t, refreshToken, persist)
   }
 
   function syncPreferencesAsync() {
@@ -96,16 +130,24 @@ export const useAuthStore = defineStore('auth', () => {
     })
   }
 
-  async function login(username: string, password: string) {
+  async function login(
+    username: string,
+    password: string,
+    options?: { rememberSession?: boolean },
+  ) {
     const { data } = await apiClient.post('/auth/login', { username, password })
-    setAuth(data.access_token, data.user, data.refresh_token)
+    setAuth(data.access_token, data.user, data.refresh_token, options?.rememberSession ?? true)
     syncPreferencesAsync()
     return data
   }
 
-  async function forceLogin(username: string, password: string) {
+  async function forceLogin(
+    username: string,
+    password: string,
+    options?: { rememberSession?: boolean },
+  ) {
     const { data } = await apiClient.post('/auth/force-login', { username, password })
-    setAuth(data.access_token, data.user, data.refresh_token)
+    setAuth(data.access_token, data.user, data.refresh_token, options?.rememberSession ?? true)
     syncPreferencesAsync()
     return data
   }
@@ -189,8 +231,43 @@ export const useAuthStore = defineStore('auth', () => {
     return data
   }
 
+  async function completeLoginTransition(
+    navigate: () => Promise<unknown>,
+    options?: { userName?: string; workspaceName?: string; targetPath?: string },
+  ) {
+    const targetPath = options?.targetPath || '/'
+    const userName = options?.userName || user.value?.display_name || user.value?.username || ''
+    const workspaceName = options?.workspaceName || '默认企业空间'
+    authTransition.value = {
+      visible: true,
+      mode: 'login',
+      phase: 'done',
+      userName,
+      workspaceName,
+      targetPath,
+    }
+    const routePath = targetPath.split(/[?#]/, 1)[0] || '/'
+    prefetchRoute(routePath)
+    try {
+      await waitMs(440)
+      await navigate()
+      await waitMs(140)
+    } finally {
+      authTransition.value = { ...authTransition.value, visible: false }
+    }
+  }
+
   async function logout() {
-    showLogoutOverlay.value = true
+    const leavingUser = user.value?.display_name || user.value?.username || ''
+    authTransition.value = {
+      visible: true,
+      mode: 'logout',
+      phase: 'verifying',
+      userName: leavingUser,
+      workspaceName: '',
+      targetPath: '/login',
+    }
+    const startedAt = Date.now()
     try {
       const { useChatStore } = await import('@/stores/chat')
       const chatStore = useChatStore()
@@ -202,9 +279,14 @@ export const useAuthStore = defineStore('auth', () => {
       }
       chatStore.resetConversations()
     } finally {
+      const elapsed = Date.now() - startedAt
+      await waitMs(Math.max(0, 300 - elapsed))
+      authTransition.value = { ...authTransition.value, phase: 'done' }
+      await waitMs(260)
       clearAuth()
-      await router.replace('/login')
-      showLogoutOverlay.value = false
+      await router.replace({ path: '/login', query: { reason: 'logout' } })
+      await waitMs(120)
+      authTransition.value = { ...authTransition.value, visible: false }
     }
   }
 
@@ -232,7 +314,9 @@ export const useAuthStore = defineStore('auth', () => {
     hasPermission,
     hasAnyPermission,
     hasGroupPermission,
+    authTransition,
     showLogoutOverlay,
+    completeLoginTransition,
     login,
     forceLogin,
     register,

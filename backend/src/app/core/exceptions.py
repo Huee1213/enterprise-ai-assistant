@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import structlog
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
@@ -18,17 +20,24 @@ class AppException(Exception):
         code: str,
         detail: str,
         headers: dict[str, str] | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(detail)
         self.status_code = status_code
         self.code = code
         self.detail = detail
         self.headers = headers
+        self.meta = meta
 
 
 class UnauthorizedError(AppException):
-    def __init__(self, detail: str = "未登录或会话已过期", code: str = "UNAUTHORIZED") -> None:
-        super().__init__(401, code, detail)
+    def __init__(
+        self,
+        detail: str = "未登录或会话已过期",
+        code: str = "UNAUTHORIZED",
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(401, code, detail, meta=meta)
 
 
 class ForbiddenError(AppException):
@@ -42,13 +51,23 @@ class NotFoundError(AppException):
 
 
 class ConflictError(AppException):
-    def __init__(self, detail: str = "资源冲突", code: str = "CONFLICT") -> None:
-        super().__init__(409, code, detail)
+    def __init__(
+        self,
+        detail: str = "资源冲突",
+        code: str = "CONFLICT",
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(409, code, detail, meta=meta)
 
 
 class BadRequestError(AppException):
-    def __init__(self, detail: str = "请求参数无效", code: str = "BAD_REQUEST") -> None:
-        super().__init__(400, code, detail)
+    def __init__(
+        self,
+        detail: str = "请求参数无效",
+        code: str = "BAD_REQUEST",
+        meta: dict[str, Any] | None = None,
+    ) -> None:
+        super().__init__(400, code, detail, meta=meta)
 
 
 class TooManyRequestsError(AppException):
@@ -57,20 +76,24 @@ class TooManyRequestsError(AppException):
         detail: str = "请求过于频繁或配额已用尽",
         code: str = "QUOTA_EXCEEDED",
         headers: dict[str, str] | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> None:
-        super().__init__(429, code, detail, headers=headers)
+        super().__init__(429, code, detail, headers=headers, meta=meta)
 
 
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppException)
     async def _app_exc_handler(_request: Request, exc: AppException) -> JSONResponse:
+        content: dict[str, Any] = {
+            "code": exc.code,
+            "detail": exc.detail,
+            "request_id": get_request_id(),
+        }
+        if exc.meta is not None:
+            content["meta"] = exc.meta
         return JSONResponse(
             status_code=exc.status_code,
-            content={
-                "code": exc.code,
-                "detail": exc.detail,
-                "request_id": get_request_id(),
-            },
+            content=content,
             headers=exc.headers,
         )
 

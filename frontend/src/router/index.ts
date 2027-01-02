@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { sanitizeRedirectPath } from '@/components/login/loginMeta'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -231,10 +232,14 @@ router.beforeEach(async (to) => {
   }
 
   if (to.meta.requiresAuth && !auth.isLoggedIn) {
+    const safeRedirect = sanitizeRedirectPath(to.fullPath)
+    if (safeRedirect !== '/') {
+      return { path: '/login', query: { redirect: safeRedirect } }
+    }
     return '/login'
   }
   if (to.meta.guest && auth.isLoggedIn) {
-    return '/'
+    return sanitizeRedirectPath(to.query.redirect)
   }
   if (to.meta.requiresAdmin && !auth.isAdmin) {
     return '/'

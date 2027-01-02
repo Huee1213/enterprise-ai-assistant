@@ -73,6 +73,22 @@ class TokenResponse(BaseModel):
     user: UserPublic
 
 
+class PublicLoginConfigOut(BaseModel):
+    app_name: str
+    app_version: str
+    workspace_name: str
+    sso_conflict_enabled: bool
+    supported_identifiers: list[str] = Field(
+        default_factory=lambda: ["username", "employee_id", "email"]
+    )
+    access_token_expire_minutes: int
+    refresh_token_expire_days: int
+    login_max_attempts: int
+    login_lockout_seconds: int
+    password_min_length: int = 8
+    password_max_length: int = 128
+
+
 class RegisterUserRequest(BaseModel):
     username: str
     password: str
