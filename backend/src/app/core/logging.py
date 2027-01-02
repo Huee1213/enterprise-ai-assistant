@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import sys
 import uuid
 from contextvars import ContextVar
@@ -15,6 +16,7 @@ from starlette.responses import Response
 from app.core.config import settings
 
 request_id_var: ContextVar[str] = ContextVar("request_id", default="")
+_REQUEST_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 def get_request_id() -> str:
@@ -58,7 +60,8 @@ def configure_logging() -> None:
 
 class RequestIdMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        req_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+        incoming = request.headers.get("X-Request-ID", "")
+        req_id = incoming if _REQUEST_ID_RE.fullmatch(incoming) else str(uuid.uuid4())
         token = request_id_var.set(req_id)
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(

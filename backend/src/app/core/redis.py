@@ -321,7 +321,7 @@ class RedisManager:
         try:
             r = self.get_client()
             count = await r.incr(key)
-            if count == 1:
+            if count == 1 or await r.ttl(key) == -1:
                 await r.expire(key, window_seconds)
             return count <= max_requests
         except Exception:

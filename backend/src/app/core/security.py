@@ -133,7 +133,10 @@ def create_refresh_token(user_id: str, jti: str | None = None) -> tuple[str, str
 def decode_token(token: str, expected_type: str | None = None) -> dict[str, Any] | None:
     try:
         payload = jwt.decode(
-            token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm]
+            token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+            options={"require": ["exp", "iat", "sub", "jti", "type"]},
         )
         if expected_type and payload.get("type") != expected_type:
             return None

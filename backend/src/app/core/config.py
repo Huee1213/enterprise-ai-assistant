@@ -51,6 +51,10 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 7
 
+    # Reverse-proxy trust (number of trusted proxies appending to X-Forwarded-For)
+    trust_proxy_headers: bool = True
+    trusted_proxy_count: int = 1
+
     # Storage
     storage_backend: str = "local"
     upload_dir: str = "/app/data/documents"
@@ -124,14 +128,19 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_secrets(self) -> Settings:
         if not self.jwt_secret_key:
-            # Allow seamless import in tests when TESTING=true
-            if self.testing:
+            # Allow seamless import in tests when TESTING=true (never in production)
+            if self.testing and self.environment.lower() != "production":
                 self.jwt_secret_key = "test-only-insecure-secret-key-do-not-use-in-prod"
             else:
                 raise ValueError(
                     "CRITICAL: JWT_SECRET_KEY environment variable is not set. "
                     "Generate one with: openssl rand -hex 32"
                 )
+        if not self.testing and len(self.jwt_secret_key) < 32:
+            raise ValueError(
+                "CRITICAL: JWT_SECRET_KEY is too short (min 32 chars). "
+                "Generate one with: openssl rand -hex 32"
+            )
         # Keep compatibility if someone passes legacy DB_URL env var
         legacy_db_url = os.environ.get("DB_URL")
         if legacy_db_url and "DATABASE_URL" not in os.environ:

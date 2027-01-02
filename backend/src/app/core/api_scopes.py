@@ -7,6 +7,7 @@ from typing import Any
 
 from fastapi import Request
 
+from app.core.config import settings
 from app.core.exceptions import BadRequestError, ForbiddenError
 
 PERSONAL_MAX_ACTIVE_KEYS = 5
@@ -234,16 +235,31 @@ def validate_ip_rules(rules: list[str] | None) -> list[str]:
     return cleaned
 
 
+def _valid_ip(value: str) -> str:
+    try:
+        return str(ipaddress.ip_address(value.strip()))
+    except ValueError:
+        return ""
+
+
 def extract_client_ip(request: Request) -> str:
-    fwd = request.headers.get("x-forwarded-for", "")
-    if fwd:
-        first = fwd.split(",")[0].strip()
-        if first:
-            return first
-    real_ip = request.headers.get("x-real-ip", "").strip()
-    if real_ip:
-        return real_ip
-    return request.client.host if request.client and request.client.host else ""
+    """Resolve client IP without trusting client-supplied left-most X-Forwarded-For entries.
+
+    Proxies append to X-Forwarded-For, so only the entry placed by the Nth trusted proxy
+    (counted from the right) is reliable.
+    """
+    peer = request.client.host if request.client and request.client.host else ""
+    if settings.trust_proxy_headers:
+        hops = max(1, settings.trusted_proxy_count)
+        fwd = [p.strip() for p in request.headers.get("x-forwarded-for", "").split(",") if p.strip()]
+        if len(fwd) >= hops:
+            ip = _valid_ip(fwd[-hops])
+            if ip:
+                return ip
+        ip = _valid_ip(request.headers.get("x-real-ip", ""))
+        if ip:
+            return ip
+    return peer
 
 
 def ip_matches_allowlist(client_ip: str, rules: list[str] | None) -> bool:
