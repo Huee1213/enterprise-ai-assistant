@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, useTemplateRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import {
@@ -22,6 +22,8 @@ import {
   Search,
   Settings,
   Shield,
+  ShieldCheck,
+  Sparkles,
   Sun,
   User as UserIcon,
   Users,
@@ -34,11 +36,12 @@ import { setActiveWorkspace } from '@/api/workspaces'
 import { useHealthQuery } from '@/queries/health'
 import { useInvalidateWorkspaces, useWorkspacesQuery } from '@/queries/workspaces'
 import { prefetchRoute, prefetchWorkspaceRoutes } from '@/router'
+import { formatCompactNumber } from '@/utils/format'
 import ApiDocsDrawer from '@/components/layout/ApiDocsDrawer.vue'
 import CommandPalette from '@/components/layout/CommandPalette.vue'
 import SidebarStatusCard from '@/components/layout/SidebarStatusCard.vue'
 import SidebarFoldersSection from '@/components/folders/SidebarFoldersSection.vue'
-import ProfileEditor from '@/components/common/ProfileEditor.vue'
+import { Progress } from '@/components/ui/progress'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -64,8 +67,6 @@ const sidebarCollapsed = ref(false)
 const cmdOpen = ref(false)
 const docsOpen = ref(false)
 const creatingChat = ref(false)
-
-const profileEditorRef = useTemplateRef<{ open: () => void }>('profileEditorRef')
 
 const pendingPath = ref<string | null>(null)
 const showNavProgress = ref(false)
@@ -157,6 +158,7 @@ function titleForPath(p: string) {
   if (p.startsWith('/batches')) return '异步任务'
   if (p.startsWith('/users')) return '成员与权限'
   if (p.startsWith('/evaluations')) return '评测中心'
+  if (p.startsWith('/profile')) return '个人中心'
   if (p.startsWith('/settings')) return '系统设置'
   return '工作台'
 }
@@ -174,6 +176,22 @@ const activeWorkspaceName = computed(() => {
 const appVersionLabel = computed(() =>
   healthQuery.data.value?.version ? `v${healthQuery.data.value.version}` : 'v2.5',
 )
+
+const personalQuota = computed(() => workspacesQuery.data.value?.personal_quota ?? null)
+const personalQuotaPct = computed(() => personalQuota.value?.percent ?? 0)
+const personalQuotaBarClass = computed(() => {
+  if (!personalQuota.value?.monthly_token_quota) return 'bg-primary'
+  if (personalQuotaPct.value >= 100) return 'bg-destructive'
+  if (personalQuotaPct.value >= 80) return 'bg-amber-500'
+  return 'bg-primary'
+})
+const userRoleBadge = computed(() => {
+  const u = auth.user
+  if (!u) return '成员'
+  if (u.is_super_admin || u.role === 'super_admin') return '超管'
+  if (u.role === 'admin') return '管理员'
+  return '成员'
+})
 
 function handleRefreshStatus() {
   void Promise.all([healthQuery.refetch(), invalidateWorkspaces()])
@@ -204,6 +222,7 @@ function visibleNavPaths(): string[] {
     ...createItems.value.filter((i) => i.visible).map((i) => i.path),
     ...visibleManageItems.value.map((i) => i.path),
     ...visibleOptimizeItems.value.map((i) => i.path),
+    '/profile',
     '/settings',
   ]
 }
@@ -215,6 +234,10 @@ function scheduleWorkspacePrefetch() {
 
 function go(path: string) {
   void router.push(path)
+}
+
+function goProfileTab(tab: string) {
+  void router.push(tab === 'basic' ? '/profile' : `/profile?tab=${tab}`)
 }
 
 async function handleNewChat() {
@@ -268,8 +291,28 @@ function handleToggleRole() {
   }
 }
 
-function openProfile() {
-  profileEditorRef.value?.open()
+function openProfileBasic() {
+  goProfileTab('basic')
+}
+
+function openProfileSecurity() {
+  goProfileTab('security')
+}
+
+function openProfileAi() {
+  goProfileTab('ai')
+}
+
+function openProfileUsage() {
+  goProfileTab('usage')
+}
+
+function openProfileApiKeys() {
+  goProfileTab('api-keys')
+}
+
+function openSettings() {
+  void router.push('/settings')
 }
 
 function handleLogout() {
@@ -724,20 +767,86 @@ onUnmounted(() => {
                 <span v-else>{{ userInitial }}</span>
               </button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" class="w-48">
-              <div class="px-2.5 py-2">
-                <p class="truncate text-xs font-medium text-foreground">
-                  {{ auth.user?.display_name || auth.user?.username }}
-                </p>
-                <p class="truncate text-[11px] text-muted-foreground">
-                  {{ auth.user?.department || auth.user?.username }}
-                </p>
+            <DropdownMenuContent align="end" class="w-60 rounded-xl p-1.5">
+              <div class="space-y-2.5 px-2 py-2">
+                <div class="flex items-center gap-2.5">
+                  <div
+                    class="flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-full bg-surface-pill text-xs font-semibold text-foreground"
+                  >
+                    <img
+                      v-if="auth.user?.avatar_url"
+                      :src="auth.user.avatar_url"
+                      :alt="auth.user?.display_name || auth.user?.username || '用户头像'"
+                      class="size-full object-cover"
+                    />
+                    <span v-else>{{ userInitial }}</span>
+                  </div>
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5">
+                      <p class="truncate text-xs font-medium text-foreground">
+                        {{ auth.user?.display_name || auth.user?.username }}
+                      </p>
+                      <span
+                        class="shrink-0 rounded-full bg-secondary px-1.5 py-0 text-[9.5px] font-medium text-muted-foreground"
+                      >
+                        {{ userRoleBadge }}
+                      </span>
+                    </div>
+                    <p class="truncate text-[11px] text-muted-foreground">
+                      <span class="font-mono">@{{ auth.user?.username }}</span>
+                      <span v-if="auth.user?.department"> · {{ auth.user.department }}</span>
+                    </p>
+                  </div>
+                </div>
+
+                <div
+                  v-if="personalQuota"
+                  class="space-y-1 rounded-lg bg-surface-subtle px-2.5 py-2"
+                >
+                  <div class="flex items-center justify-between text-[10.5px] tabular-nums">
+                    <span class="text-muted-foreground">近 30 天用量</span>
+                    <span class="font-medium text-foreground">
+                      {{ formatCompactNumber(personalQuota.used_tokens_30d) }}
+                      <template v-if="personalQuota.monthly_token_quota">
+                        / {{ formatCompactNumber(personalQuota.monthly_token_quota) }}
+                      </template>
+                    </span>
+                  </div>
+                  <Progress
+                    v-if="personalQuota.monthly_token_quota"
+                    :model-value="personalQuotaPct"
+                    class="h-1"
+                    :indicator-class="personalQuotaBarClass"
+                  />
+                </div>
               </div>
               <DropdownMenuSeparator />
-              <DropdownMenuItem class="cursor-pointer gap-2 text-xs" @click="openProfile">
+              <DropdownMenuItem class="cursor-pointer gap-2 text-xs" @click="openProfileBasic">
                 <UserIcon class="size-3.5" />
-                个人资料
+                个人中心
               </DropdownMenuItem>
+              <DropdownMenuItem class="cursor-pointer gap-2 text-xs" @click="openProfileSecurity">
+                <ShieldCheck class="size-3.5" />
+                账号与安全
+              </DropdownMenuItem>
+              <DropdownMenuItem class="cursor-pointer gap-2 text-xs" @click="openProfileAi">
+                <Sparkles class="size-3.5" />
+                AI 偏好与记忆
+              </DropdownMenuItem>
+              <DropdownMenuItem class="cursor-pointer gap-2 text-xs" @click="openProfileUsage">
+                <BarChart3 class="size-3.5" />
+                用量与权限
+              </DropdownMenuItem>
+              <DropdownMenuItem class="cursor-pointer gap-2 text-xs" @click="openProfileApiKeys">
+                <KeyRound class="size-3.5" />
+                我的 API 密钥
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem class="cursor-pointer gap-2 text-xs" @click="openSettings">
+                <Settings class="size-3.5" />
+                系统设置
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuItem
                 class="cursor-pointer gap-2 text-xs text-destructive focus:text-destructive"
                 @click="handleLogout"
@@ -771,6 +880,5 @@ onUnmounted(() => {
 
     <CommandPalette v-model:open="cmdOpen" />
     <ApiDocsDrawer v-model:open="docsOpen" />
-    <ProfileEditor ref="profileEditorRef" />
   </div>
 </template>

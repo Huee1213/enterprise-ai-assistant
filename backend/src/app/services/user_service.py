@@ -21,7 +21,14 @@ from app.models.audit import LlmUsageLog
 from app.models.chat import Conversation, ConversationSummary, MemoryFact, Message
 from app.models.knowledge import Document, KBMember, KnowledgeBase
 from app.models.user import User, UserSession
-from app.services.auth_service import create_user_account, user_to_public, validate_avatar_url
+from app.services.auth_service import (
+    cleanup_local_avatar,
+    create_user_account,
+    user_to_public,
+    validate_avatar_url,
+    validate_email,
+    validate_phone,
+)
 
 _IMPORT_HEADER_MAP: dict[str, str] = {
     "employee_id": "employee_id",
@@ -155,6 +162,9 @@ async def update_user(
     employee_id: str | None = None,
     avatar_url: str | None = None,
     phone: str | None = None,
+    email: str | None = None,
+    title: str | None = None,
+    bio: str | None = None,
     department: str | None = None,
     role: str | None = None,
     is_active: bool | None = None,
@@ -177,6 +187,9 @@ async def update_user(
         if is_active is False and (user.id == actor_user_id or user.role == "super_admin"):
             raise BadRequestError("不能停用当前登录账号或超级管理员")
 
+    old_avatar_url = user.avatar_url or ""
+    avatar_changed = False
+
     if display_name is not None:
         cleaned_name = display_name.strip()[:100]
         user.display_name = cleaned_name or user.username
@@ -185,6 +198,7 @@ async def update_user(
         if pw_err:
             raise BadRequestError(pw_err)
         user.password_hash = await hash_password(password)
+        user.password_updated_at = datetime.now(UTC)
     if employee_id is not None and employee_id.strip():
         eid = employee_id.strip()
         if not validate_employee_id(eid):
@@ -197,9 +211,17 @@ async def update_user(
         user.employee_id = eid
     if avatar_url is not None:
         validate_avatar_url(avatar_url)
-        user.avatar_url = avatar_url
+        if avatar_url != old_avatar_url:
+            user.avatar_url = avatar_url
+            avatar_changed = True
     if phone is not None:
-        user.phone = phone.strip()[:30]
+        user.phone = validate_phone(phone)
+    if email is not None:
+        user.email = validate_email(email)
+    if title is not None:
+        user.title = title.strip()[:100]
+    if bio is not None:
+        user.bio = bio.strip()[:500]
     if department is not None:
         user.department = department.strip()[:100] or "默认部门"
     if role in ("employee", "admin") and user.role != "super_admin":
@@ -229,6 +251,8 @@ async def update_user(
         user.quota_enforce = False
 
     await db.commit()
+    if avatar_changed and old_avatar_url:
+        await cleanup_local_avatar(old_avatar_url)
     await db.refresh(user)
     return user_to_public(
         user,

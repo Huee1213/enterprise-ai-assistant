@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -26,8 +27,13 @@ from app.core.security import (
     validate_password_policy,
     verify_password,
 )
+from app.core.storage import get_avatar_storage
 from app.models.knowledge import KnowledgeBase
 from app.models.user import User, UserSession
+
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+PHONE_RE = re.compile(r"^[+\d\-\s()]{5,30}$")
+LOCAL_AVATAR_PREFIX = "/api/files/avatars/"
 
 
 def user_to_public(user: User, *, is_online: bool = False, tokens_30d: int = 0) -> dict[str, Any]:
@@ -41,12 +47,20 @@ def user_to_public(user: User, *, is_online: bool = False, tokens_30d: int = 0) 
         "employee_id": user.employee_id,
         "avatar_url": user.avatar_url or "",
         "phone": user.phone or "",
+        "email": getattr(user, "email", "") or "",
+        "title": getattr(user, "title", "") or "",
+        "bio": getattr(user, "bio", "") or "",
         "department": user.department or "默认部门",
         "tokens_30d": int(tokens_30d),
         "monthly_token_quota": (
             int(user.monthly_token_quota) if user.monthly_token_quota is not None else None
         ),
         "quota_enforce": bool(user.quota_enforce),
+        "password_updated_at": (
+            user.password_updated_at.isoformat()
+            if getattr(user, "password_updated_at", None)
+            else None
+        ),
         "last_login_at": user.last_login_at.isoformat() if user.last_login_at else None,
         "is_active": bool(user.is_active),
         "is_online": is_online,
@@ -57,11 +71,61 @@ def user_to_public(user: User, *, is_online: bool = False, tokens_30d: int = 0) 
 
 def validate_avatar_url(avatar_url: str) -> None:
     if avatar_url and not (
-        avatar_url.startswith("/api/files/avatars/")
+        avatar_url.startswith(LOCAL_AVATAR_PREFIX)
         or avatar_url.startswith("http://")
         or avatar_url.startswith("https://")
     ):
         raise BadRequestError("头像链接仅支持 http(s):// 地址或系统上传的头像")
+
+
+def validate_email(email: str) -> str:
+    cleaned = (email or "").strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > 160 or not EMAIL_RE.match(cleaned):
+        raise BadRequestError("邮箱格式无效")
+    return cleaned
+
+
+def validate_phone(phone: str) -> str:
+    cleaned = (phone or "").strip()
+    if not cleaned:
+        return ""
+    if len(cleaned) > 30 or not PHONE_RE.match(cleaned):
+        raise BadRequestError("电话号码格式无效")
+    return cleaned
+
+
+def validate_avatar_image_bytes(content: bytes, ext: str) -> None:
+    """Validate uploaded avatar magic bytes match allowed image formats."""
+    if not content:
+        raise BadRequestError("上传文件为空")
+    ext_l = (ext or "").lower()
+    if ext_l == ".png":
+        valid = content.startswith(b"\x89PNG\r\n\x1a\n")
+    elif ext_l in (".jpg", ".jpeg"):
+        valid = content.startswith(b"\xff\xd8\xff")
+    elif ext_l == ".gif":
+        valid = content.startswith((b"GIF87a", b"GIF89a"))
+    elif ext_l == ".webp":
+        valid = len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP"
+    else:
+        valid = False
+    if not valid:
+        raise BadRequestError("上传文件不是有效的图片内容")
+
+
+async def cleanup_local_avatar(avatar_url: str | None) -> None:
+    """Best-effort delete of a replaced or removed local avatar file."""
+    if not avatar_url or not avatar_url.startswith(LOCAL_AVATAR_PREFIX):
+        return
+    key = avatar_url[len(LOCAL_AVATAR_PREFIX) :].split("?", 1)[0].strip()
+    if not key:
+        return
+    try:
+        await get_avatar_storage().delete(key)
+    except Exception:
+        pass
 
 
 async def issue_tokens(
@@ -278,6 +342,41 @@ async def revoke_other_sessions(
     return {"status": "ok", "revoked_count": int(res.rowcount or 0)}
 
 
+async def change_user_password(
+    db: AsyncSession,
+    user_id: str,
+    current_password: str,
+    new_password: str,
+    *,
+    current_access_jti: str | None = None,
+    revoke_others: bool = True,
+) -> dict[str, Any]:
+    user = (await db.execute(select(User).where(User.id == user_id))).scalar_one_or_none()
+    if not user:
+        raise NotFoundError("用户不存在")
+    if not await verify_password(current_password, user.password_hash):
+        raise BadRequestError("当前密码不正确")
+    if new_password == current_password:
+        raise BadRequestError("新密码不能与当前密码相同")
+    pw_err = validate_password_policy(new_password)
+    if pw_err:
+        raise BadRequestError(pw_err)
+    now = datetime.now(UTC)
+    user.password_hash = await hash_password(new_password)
+    user.password_updated_at = now
+    await db.commit()
+
+    revoked_count = 0
+    if revoke_others:
+        res = await revoke_other_sessions(db, user_id, current_access_jti=current_access_jti)
+        revoked_count = int(res.get("revoked_count", 0))
+    return {
+        "status": "ok",
+        "password_updated_at": now.isoformat(),
+        "revoked_other_sessions": revoked_count,
+    }
+
+
 async def create_user_account(
     db: AsyncSession,
     *,
@@ -287,6 +386,9 @@ async def create_user_account(
     display_name: str = "",
     employee_id: str | None = None,
     phone: str = "",
+    email: str = "",
+    title: str = "",
+    bio: str = "",
     department: str = "默认部门",
     avatar_url: str = "",
     permissions: list[str] | None = None,
@@ -301,6 +403,10 @@ async def create_user_account(
         raise BadRequestError(pw_err)
     if display_name and len(display_name) > 100:
         raise BadRequestError("显示名称不超过 100 个字符")
+    cleaned_phone = validate_phone(phone)
+    cleaned_email = validate_email(email)
+    cleaned_title = (title or "").strip()[:100]
+    cleaned_bio = (bio or "").strip()[:500]
     validate_avatar_url(avatar_url)
 
     quota_val: int | None = None
@@ -344,7 +450,10 @@ async def create_user_account(
         display_name=display_name.strip() or username,
         employee_id=employee_id,
         avatar_url=avatar_url,
-        phone=phone.strip(),
+        phone=cleaned_phone,
+        email=cleaned_email,
+        title=cleaned_title,
+        bio=cleaned_bio,
         department=(department or "默认部门").strip()[:100],
         monthly_token_quota=quota_val,
         quota_enforce=bool(quota_enforce) if quota_val is not None else False,

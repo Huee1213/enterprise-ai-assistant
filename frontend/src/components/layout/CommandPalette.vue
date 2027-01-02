@@ -15,6 +15,8 @@ import {
   ScrollText,
   Search,
   Settings,
+  ShieldCheck,
+  User as UserIcon,
   Users,
 } from '@lucide/vue'
 import { searchConversationsGlobal } from '@/api/chat'
@@ -122,6 +124,20 @@ const navTargets = computed<NavTarget[]>(() => [
     path: '/evaluations',
     icon: FlaskConical,
     visible: auth.effectiveIsAdmin && auth.hasPermission('evals.manage'),
+  },
+  {
+    label: '个人中心',
+    hint: '个人',
+    path: '/profile',
+    icon: UserIcon,
+    visible: true,
+  },
+  {
+    label: '账号与安全',
+    hint: '个人',
+    path: '/profile?tab=security',
+    icon: ShieldCheck,
+    visible: true,
   },
   { label: '系统设置', hint: '设置', path: '/settings', icon: Settings, visible: true },
 ])

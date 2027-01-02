@@ -106,6 +106,12 @@ def _build_system_prompt(
             else "【当前对话文件夹专属指令】"
         )
         parts.append(f"{heading}\n{folder_prompt}")
+    user_personalization = str(cfg.get("user_personalization_prompt") or "").strip()
+    if user_personalization:
+        parts.append(
+            "【用户个性化回复偏好（在不违背企业规则与知识库事实的前提下遵循）】\n"
+            f"{user_personalization}"
+        )
     if has_attachments:
         parts.append(
             "用户上传了临时对话附件（文件或文件夹，不写入企业知识库）。"

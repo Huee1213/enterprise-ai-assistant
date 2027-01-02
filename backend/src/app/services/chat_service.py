@@ -1113,3 +1113,9 @@ async def delete_user_memory(db: AsyncSession, *, user_id: str, fact_id: int) ->
         delete(MemoryFact).where(MemoryFact.user_id == user_id, MemoryFact.id == fact_id)
     )
     await db.commit()
+
+
+async def clear_user_memories(db: AsyncSession, *, user_id: str) -> int:
+    res = await db.execute(delete(MemoryFact).where(MemoryFact.user_id == user_id))
+    await db.commit()
+    return int(res.rowcount or 0)

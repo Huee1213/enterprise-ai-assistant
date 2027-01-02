@@ -663,11 +663,15 @@ export interface UserInfo {
   tokens_30d?: number
   monthly_token_quota?: number | null
   quota_enforce?: boolean
+  password_updated_at?: string | null
   last_login_at?: string | null
   created_at: string
   employee_id?: string | null
   avatar_url?: string
   phone?: string
+  email?: string
+  title?: string
+  bio?: string
   is_active?: boolean
   is_online?: boolean
   is_super_admin?: boolean
@@ -2631,6 +2635,8 @@ export interface WorkspacesPayload {
 
 export type ThemeMode = 'system' | 'light' | 'dark'
 export type SendShortcut = 'enter' | 'ctrl_enter'
+export type AiReplyStyle = 'balanced' | 'concise' | 'detailed' | 'structured'
+export type AiReplyLanguage = 'auto' | 'zh-CN' | 'en'
 
 export interface UserPreferences {
   theme_mode?: ThemeMode
@@ -2638,7 +2644,133 @@ export interface UserPreferences {
   send_shortcut?: SendShortcut
   auto_create_canvas?: boolean
   active_workspace_id?: string
+  ai_reply_style?: AiReplyStyle
+  ai_reply_language?: AiReplyLanguage
+  ai_custom_instructions?: string
+  memory_auto_extract?: boolean
+  default_agent_id?: string | null
+  default_model?: string | null
   [key: string]: unknown
+}
+
+export interface SecurityChecklistItem {
+  key: string
+  label: string
+  ok: boolean
+  hint: string
+}
+
+export interface ProfileQuotaItem {
+  used_tokens_30d: number
+  used_cost_usd_30d: number
+  monthly_token_quota: number | null
+  monthly_budget_usd?: number | null
+  percent: number | null
+  quota_enforce: boolean
+  alert_threshold?: number
+  status: 'unlimited' | 'normal' | 'warning' | 'exceeded' | string
+  department?: string
+  workspace_id?: string
+  workspace_name?: string
+}
+
+export interface ProfileAssetsSummary {
+  conversation_count: number
+  message_count: number
+  fact_count: number
+  summary_count: number
+  folder_count: number
+  artifact_count: number
+  prompt_count: number
+  personal_api_key_count: number
+  personal_api_key_active_count: number
+  kb_count: number
+}
+
+export interface ProfileOverview {
+  user: UserInfo
+  security: {
+    password_updated_at: string | null
+    using_default_password: boolean
+    active_sessions_count: number
+    sso_conflict_enabled: boolean
+    last_login_ip: string
+    security_score: number
+    checklist: SecurityChecklistItem[]
+  }
+  quota: {
+    personal: ProfileQuotaItem
+    department: ProfileQuotaItem
+    workspace: ProfileQuotaItem
+  }
+  assets: ProfileAssetsSummary
+  knowledge_bases: UserKBMembership[]
+  permission_groups: PermissionGroup[]
+  is_all_permissions: boolean
+  runtime_limits: {
+    max_avatar_size_mb: number
+  }
+}
+
+export interface ProfileUsageDailyPoint {
+  date: string
+  prompt_tokens: number
+  completion_tokens: number
+  total_tokens: number
+  requests: number
+  cost_usd: number
+}
+
+export interface ProfileUsageModelItem {
+  model: string
+  total_tokens: number
+  requests: number
+  cost_usd: number
+  share_pct: number
+}
+
+export interface ProfileUsageModeItem {
+  mode: string
+  label: string
+  total_tokens: number
+  requests: number
+}
+
+export interface ProfileUsageAnalytics {
+  days: number
+  summary: {
+    total_tokens: number
+    prompt_tokens: number
+    completion_tokens: number
+    requests: number
+    error_count: number
+    error_rate: number
+    cost_usd: number
+    avg_latency_ms: number
+    avg_ttft_ms: number
+    prev_total_tokens: number
+    delta_tokens_pct: number | null
+  }
+  daily: ProfileUsageDailyPoint[]
+  by_model: ProfileUsageModelItem[]
+  by_mode: ProfileUsageModeItem[]
+}
+
+export interface PersonalSecurityLogItem {
+  id: number
+  user_id?: string | null
+  username: string
+  action: string
+  action_label: string
+  category: string
+  category_label: string
+  risk: 'low' | 'medium' | 'high' | string
+  resource_type: string
+  resource_id: string
+  detail: Record<string, unknown>
+  ip_address: string
+  request_id: string
+  created_at: string
 }
 
 export interface UserSessionItem {

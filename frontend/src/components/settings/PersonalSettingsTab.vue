@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, useTemplateRef } from 'vue'
+import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import {
+  ArrowUpRight,
   Bot,
   Database,
   Laptop,
@@ -29,6 +31,7 @@ import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 
 const auth = useAuthStore()
+const router = useRouter()
 const theme = useThemeStore()
 const preferences = usePreferencesStore()
 
@@ -114,6 +117,10 @@ function sessionBadge(s: UserSessionItem): { text: string; cls: string } {
 
 function openProfileEditor() {
   profileEditorRef.value?.open()
+}
+
+function goProfileCenter() {
+  void router.push('/profile')
 }
 
 async function selectTheme(mode: ThemeMode) {
@@ -253,7 +260,11 @@ onMounted(() => {
             <p class="mt-0.5 truncate text-xs text-muted-foreground">
               <span class="font-mono">@{{ user?.username }}</span>
               <span v-if="user?.department"> · {{ user.department }}</span>
+              <span v-if="user?.title"> · {{ user.title }}</span>
               <span v-if="user?.employee_id" class="font-mono"> · {{ user.employee_id }}</span>
+            </p>
+            <p v-if="user?.email" class="mt-0.5 truncate text-[11px] text-muted-foreground">
+              {{ user.email }}
             </p>
             <p v-if="user?.last_login_at" class="mt-1 text-[11px] text-muted-foreground">
               上次登录：{{ formatDateTime(user.last_login_at) }}
@@ -261,15 +272,21 @@ onMounted(() => {
           </div>
         </div>
 
-        <Button
-          variant="outline"
-          size="sm"
-          class="rounded-full px-4 text-xs"
-          @click="openProfileEditor"
-        >
-          <UserIcon class="size-3.5" />
-          编辑个人资料与密码
-        </Button>
+        <div class="flex flex-wrap items-center gap-2">
+          <Button size="sm" class="rounded-full px-4 text-xs" @click="goProfileCenter">
+            前往个人中心
+            <ArrowUpRight class="size-3.5" />
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            class="rounded-full px-4 text-xs"
+            @click="openProfileEditor"
+          >
+            <UserIcon class="size-3.5" />
+            快捷编辑资料
+          </Button>
+        </div>
       </div>
     </div>
 

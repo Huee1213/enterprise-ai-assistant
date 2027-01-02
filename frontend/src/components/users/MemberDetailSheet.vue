@@ -84,6 +84,8 @@ const editName = ref('')
 const editEmpId = ref('')
 const editDept = ref('默认部门')
 const editPhone = ref('')
+const editEmail = ref('')
+const editTitle = ref('')
 const editRole = ref<'employee' | 'admin'>('employee')
 const editActive = ref(true)
 const quotaPreset = ref<'inherit' | '500k' | '2m' | '10m' | 'custom'>('inherit')
@@ -177,6 +179,8 @@ function syncFromUser(u: UserInfo) {
   editEmpId.value = u.employee_id || ''
   editDept.value = u.department || '默认部门'
   editPhone.value = u.phone || ''
+  editEmail.value = u.email || ''
+  editTitle.value = u.title || ''
   editRole.value = u.role === 'admin' ? 'admin' : 'employee'
   editActive.value = u.is_active !== false
   editQuotaEnforce.value = Boolean(u.quota_enforce)
@@ -282,6 +286,8 @@ async function saveProfileAndQuota() {
       employee_id: editEmpId.value.trim() || undefined,
       department: editDept.value.trim() || '默认部门',
       phone: editPhone.value.trim(),
+      email: editEmail.value.trim(),
+      title: editTitle.value.trim(),
     }
     if (!isTargetSuperAdmin.value && !isSelf.value) {
       payload.is_active = editActive.value
@@ -540,6 +546,33 @@ function goToStorage() {
                     name="phone"
                     :disabled="!canEditTarget"
                     class="h-9 font-mono text-xs"
+                  />
+                </div>
+                <div class="space-y-1.5">
+                  <Label for="member-detail-email" class="text-[11.5px] text-muted-foreground"
+                    >企业邮箱</Label
+                  >
+                  <Input
+                    id="member-detail-email"
+                    v-model="editEmail"
+                    name="email"
+                    type="email"
+                    :disabled="!canEditTarget"
+                    placeholder="选填"
+                    class="h-9 text-xs"
+                  />
+                </div>
+                <div class="space-y-1.5">
+                  <Label for="member-detail-title" class="text-[11.5px] text-muted-foreground"
+                    >职位 / 头衔</Label
+                  >
+                  <Input
+                    id="member-detail-title"
+                    v-model="editTitle"
+                    name="title"
+                    :disabled="!canEditTarget"
+                    placeholder="选填"
+                    class="h-9 text-xs"
                   />
                 </div>
               </div>

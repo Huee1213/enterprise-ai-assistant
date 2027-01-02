@@ -44,14 +44,15 @@ enterprise-ai-assistant/
 │   │   ├── 0012_conversation_folders_enhancement.py
 │   │   ├── 0013_agents_orchestration_enhancement.py
 │   │   ├── 0014_prompts_workbench_enhancement.py
-│   │   └── 0015_chat_qa_enhancement.py
+│   │   ├── 0015_chat_qa_enhancement.py
+│   │   └── 0016_user_profile_enhancement.py
 │   ├── Dockerfile & entrypoint.sh
 │   ├── src/app/
 │   │   ├── main.py               # FastAPI 应用工厂与 lifespan（自动种子化默认管理员与默认企业空间）
 │   │   ├── core/                 # config, database, redis, security, api_scopes, logging, exceptions, storage, permissions, telemetry
 │   │   ├── models/               # SQLAlchemy 2.0 ORM (user, knowledge, chat, config, audit, platform)
 │   │   ├── schemas/              # Pydantic v2 DTO
-│   │   ├── services/             # auth, user, knowledge, retrieval, embedding, config, mcp, memory, audit, usage_quota, artifact, prompt, folder, agent, chat, platform, api_key, eval, job, workspace
+│   │   ├── services/             # auth, user, profile, knowledge, retrieval, embedding, config, mcp, memory, audit, usage_quota, artifact, prompt, folder, agent, chat, platform, api_key, eval, job, workspace
 │   │   ├── agent/                # llm_factory, checkpointer, mcp_client, tools, graph (StateGraph + HITL)
 │   │   ├── documents/            # parser (pymupdf4llm/docx/xlsx/csv/html/md/txt), chunker (jieba)
 │   │   ├── workers/              # broker (RedisStreamBroker / InMemoryBroker), tasks
@@ -64,10 +65,10 @@ enterprise-ai-assistant/
 │   ├── vitest.config.ts          # Vitest 5 + jsdom
 │   ├── vite.config.ts            # Vite 8 + Tailwind CSS v4 + 代理 /api/ 与 /health
 │   └── src/
-│       ├── api/                  # client (Refresh 轮换队列), sse, auth/users, workspaces, knowledge, documents, chat, folders, artifacts, prompts, agents, agentConfig, mcp, apiKeys, jobs, evals, audit, usage, health
-│       ├── queries/              # Pinia Colada 2 查询/缓存（health, workspaces, documents/kb, users, chat, folders, artifacts, prompts, agents, agentConfig, mcp, apiKeys, jobs, evals, audit, usage）
-│       ├── stores/               # Pinia 4（auth 含 perspective 视角切换, chat 含新建会话/HITL 审批, theme）
-│       ├── router/index.ts       # Vue Router 5（/admin 重定向至 /，旧 /admin/* 映射新路径）
+│       ├── api/                  # client (Refresh 轮换队列), sse, auth/users, profile, workspaces, knowledge, documents, chat, folders, artifacts, prompts, agents, agentConfig, mcp, apiKeys, jobs, evals, audit, usage, health
+│       ├── queries/              # Pinia Colada 2 查询/缓存（health, profile, workspaces, documents/kb, users, chat, folders, artifacts, prompts, agents, agentConfig, mcp, apiKeys, jobs, evals, audit, usage）
+│       ├── stores/               # Pinia 4（auth 含 perspective 视角切换, preferences, chat 含新建会话/HITL 审批, theme）
+│       ├── router/index.ts       # Vue Router 5（/admin 重定向至 /，旧 /admin/* 映射新路径，含 /profile）
 │       ├── styles/index.css      # Tailwind CSS v4 语义 Token、动效、Markdown / CodeMirror / Tiptap 样式
 │       ├── components/
 │       │   ├── ui/               # shadcn-vue (Reka UI) 基础组件
@@ -77,6 +78,7 @@ enterprise-ai-assistant/
 │       │   ├── knowledge/        # kbMeta, KnowledgeBaseFormDialog, KbMembersDialog, DocumentUploadDialog, DocumentDetailSheet, RetrieveToEvalDialog
 │       │   ├── logs/             # TraceDetailSheet, AuditDetailSheet, TraceToEvalDialog, LogsCleanupDialog
 │       │   ├── mcp/              # mcpMeta, McpServerFormDialog, McpServerDetailSheet, McpToolPlaygroundDialog
+│       │   ├── profile/          # AvatarCropDialog, ProfileBasicTab, ProfileSecurityTab, ProfileAiMemoryTab, ProfileUsageAssetsTab
 │       │   ├── prompts/          # promptMeta, PromptCreateDialog, PromptSettingsDialog, PromptOptimizeSheet, PromptDetailSheet, PromptToEvalDialog
 │       │   ├── usage/            # WorkspaceQuotaDialog, DepartmentQuotaDialog, QuotaQuickEditDialog, ModelPricingDialog, CostRecalculateDialog
 │       │   ├── charts/           # BaseEChart.vue (ECharts 6 单色系双主题封装)
@@ -85,7 +87,7 @@ enterprise-ai-assistant/
 │       │   ├── common/           # BrandIcon, ConfigTooltip, ConfirmDialog, PermissionSelector, ProfileEditor
 │       │   └── layout/           # WorkspaceLayout.vue, CommandPalette.vue, ApiDocsDrawer.vue, ThemeToggle.vue
 │       ├── utils/                # avatar, csv, format, markdown (marked+highlight.js+DOMPurify), password
-│       └── views/                # LoginView, ChatView, PromptsHubView, PromptStudioView, AgentBuilderView, DocumentsView, AdminMcpView, UsageAnalyticsView, LogsTraceView, ApiKeysView, BatchesView, AdminUsers, EvaluationsView, SettingsView
+│       └── views/                # LoginView, ChatView, ProfileView, PromptsHubView, PromptStudioView, AgentBuilderView, DocumentsView, AdminMcpView, UsageAnalyticsView, LogsTraceView, ApiKeysView, BatchesView, AdminUsers, EvaluationsView, SettingsView
 ├── docker-compose.yml
 └── .env.example
 ```
@@ -111,7 +113,7 @@ JWT_SECRET_KEY=dummy-check docker compose config --quiet
 
 ## 核心约定
 
-- **数据库迁移**：所有 Schema 变更必须通过 `backend/alembic/versions/` 管理（当前链条 `0001_initial_schema` → `0002_platform_prompts_evals` → `0003_prototype_parity` → `0004_user_quota_columns` → `0005_evals_enhancement` → `0006_jobs_enhancement` → `0007_api_keys_enhancement` → `0008_logs_trace_enhancement` → `0009_usage_quota_enhancement` → `0010_mcp_connectors_enhancement` → `0011_kb_storage_enhancement` → `0012_folders_enhancement` → `0013_agents_enhancement` → `0014_prompts_enhancement` → `0015_chat_qa_enhancement`）；`core/database.py` 使用可移植类型 `JSONBType`、`TSVectorType`、`VectorType`，确保生产走 PostgreSQL 原生类型，测试走 SQLite。
+- **数据库迁移**：所有 Schema 变更必须通过 `backend/alembic/versions/` 管理（当前链条 `0001_initial_schema` → `0002_platform_prompts_evals` → `0003_prototype_parity` → `0004_user_quota_columns` → `0005_evals_enhancement` → `0006_jobs_enhancement` → `0007_api_keys_enhancement` → `0008_logs_trace_enhancement` → `0009_usage_quota_enhancement` → `0010_mcp_connectors_enhancement` → `0011_kb_storage_enhancement` → `0012_folders_enhancement` → `0013_agents_enhancement` → `0014_prompts_enhancement` → `0015_chat_qa_enhancement` → `0016_user_profile_enhancement`）；`core/database.py` 使用可移植类型 `JSONBType`、`TSVectorType`、`VectorType`，确保生产走 PostgreSQL 原生类型，测试走 SQLite。
 - **动态维度 `pgvector` 安全**：拼接表达式索引与 `vector({D})` cast 前，必须校验 `1 <= int(dim) <= 4000`；`SET LOCAL hnsw.iterative_scan` 必须包在 savepoint (`db.begin_nested()`) 中。
 - **安全与密钥**：
   - 密码使用 `pwdlib[argon2]`（Argon2id）；API Key 明文仅签发时返回一次，数据库仅存 SHA-256 摘要（支持在受保护端点作为 Bearer Token 鉴权）。

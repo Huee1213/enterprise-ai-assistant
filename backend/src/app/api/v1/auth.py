@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -24,6 +26,7 @@ from app.core.redis import redis_manager
 from app.core.storage import get_avatar_storage
 from app.models.user import User
 from app.schemas import (
+    ChangePasswordRequest,
     LoginRequest,
     PreferencesRequest,
     RefreshRequest,
@@ -34,7 +37,7 @@ from app.schemas import (
     UserPublic,
     UserSessionOut,
 )
-from app.services import audit_service, auth_service, user_service
+from app.services import audit_service, auth_service, profile_service, user_service
 
 router = APIRouter(prefix="/auth", tags=["Auth"])
 
@@ -187,28 +190,131 @@ async def update_profile(
     current_user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    changed_fields: list[str] = []
+    if body.password is not None and body.password != "":
+        if not body.current_password:
+            raise BadRequestError("修改密码需提供当前密码")
+        await auth_service.change_user_password(
+            db,
+            current_user["user_id"],
+            body.current_password,
+            body.password,
+            current_access_jti=current_user.get("access_jti"),
+            revoke_others=bool(body.revoke_other_sessions),
+        )
+        changed_fields.append("password")
+
+    # Never allow self-service department modification (protects department KB ACL & quotas).
     pub = await user_service.update_user(
         db,
         current_user["user_id"],
         display_name=body.display_name,
-        password=body.password,
+        email=body.email,
+        title=body.title,
+        bio=body.bio,
         avatar_url=body.avatar_url,
         phone=body.phone,
-        department=body.department,
     )
+    for field in ("display_name", "email", "title", "bio", "avatar_url", "phone"):
+        if getattr(body, field) is not None:
+            changed_fields.append(field)
     await audit_service.record_audit(
         db,
         action="auth.profile.update",
         user=current_user,
         resource_type="user",
         resource_id=current_user["user_id"],
+        detail={"fields": changed_fields},
         request=request,
     )
     return pub
 
 
+@router.post("/password")
+async def change_password(
+    body: ChangePasswordRequest,
+    request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    res = await auth_service.change_user_password(
+        db,
+        current_user["user_id"],
+        body.current_password,
+        body.new_password,
+        current_access_jti=current_user.get("access_jti"),
+        revoke_others=body.revoke_other_sessions,
+    )
+    await audit_service.record_audit(
+        db,
+        action="auth.password_change",
+        user=current_user,
+        resource_type="user",
+        resource_id=current_user["user_id"],
+        detail={
+            "revoke_other_sessions": body.revoke_other_sessions,
+            "revoked_other_sessions": res["revoked_other_sessions"],
+        },
+        request=request,
+    )
+    return res
+
+
+@router.get("/profile/overview")
+async def get_profile_overview(
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await profile_service.get_profile_overview(db, current_user)
+
+
+@router.get("/profile/usage")
+async def get_profile_usage(
+    days: int = Query(30, ge=7, le=90),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await profile_service.get_profile_usage(db, current_user["user_id"], days=days)
+
+
+@router.get("/profile/security-logs")
+async def get_profile_security_logs(
+    limit: int = Query(30, ge=1, le=100),
+    action: str = Query(""),
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    return await profile_service.list_personal_security_logs(
+        db, current_user["user_id"], limit=limit, action=action
+    )
+
+
+@router.post("/profile/export")
+async def export_profile_data(
+    request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    payload = await profile_service.export_personal_data(db, current_user["user_id"])
+    await audit_service.record_audit(
+        db,
+        action="auth.profile.export",
+        user=current_user,
+        resource_type="user",
+        resource_id=current_user["user_id"],
+        request=request,
+    )
+    content = json.dumps(payload, ensure_ascii=False, indent=2)
+    return Response(
+        content=content.encode("utf-8"),
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="personal-data-export.json"'},
+    )
+
+
 @router.post("/avatar")
 async def upload_avatar(
+    request: Request,
     file: UploadFile = File(...),
     current_user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -221,11 +327,39 @@ async def upload_avatar(
     max_bytes = settings.max_avatar_size_mb * 1024 * 1024
     if len(content) > max_bytes:
         raise BadRequestError(f"头像大小不能超过 {settings.max_avatar_size_mb}MB")
+    auth_service.validate_avatar_image_bytes(content, ext)
     key = f"{current_user['user_id']}_{uuid.uuid4().hex[:12]}{ext}"
     await get_avatar_storage().save_bytes(key, content)
     url = f"/api/files/avatars/{key}"
-    await user_service.update_user(db, current_user["user_id"], avatar_url=url)
-    return {"url": url}
+    pub = await user_service.update_user(db, current_user["user_id"], avatar_url=url)
+    await audit_service.record_audit(
+        db,
+        action="auth.avatar.upload",
+        user=current_user,
+        resource_type="user",
+        resource_id=current_user["user_id"],
+        detail={"ext": ext, "size_bytes": len(content)},
+        request=request,
+    )
+    return {"url": url, "user": pub}
+
+
+@router.delete("/avatar", response_model=UserPublic)
+async def remove_avatar(
+    request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    pub = await user_service.update_user(db, current_user["user_id"], avatar_url="")
+    await audit_service.record_audit(
+        db,
+        action="auth.avatar.remove",
+        user=current_user,
+        resource_type="user",
+        resource_id=current_user["user_id"],
+        request=request,
+    )
+    return pub
 
 
 @router.get("/preferences")
@@ -242,6 +376,7 @@ async def get_preferences(
 @router.put("/preferences")
 async def update_preferences(
     body: PreferencesRequest,
+    request: Request,
     current_user: dict[str, Any] = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -251,9 +386,20 @@ async def update_preferences(
     if not user:
         raise NotFoundError("用户不存在")
     existing = dict(user.preferences) if isinstance(user.preferences, dict) else {}
-    existing.update(body.preferences)
+    normalized = profile_service.normalize_user_preferences(body.preferences)
+    existing.update(normalized)
     user.preferences = existing
     await db.commit()
+    if normalized:
+        await audit_service.record_audit(
+            db,
+            action="auth.preferences.update",
+            user=current_user,
+            resource_type="user",
+            resource_id=current_user["user_id"],
+            detail={"keys": sorted(normalized.keys())},
+            request=request,
+        )
     return {"preferences": existing}
 
 
@@ -285,6 +431,9 @@ async def create_admin(
         display_name=body.display_name,
         employee_id=body.employee_id,
         phone=body.phone,
+        email=body.email,
+        title=body.title,
+        bio=body.bio,
         department=body.department,
         permissions=body.permissions,
         monthly_token_quota=body.monthly_token_quota,

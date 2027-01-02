@@ -34,6 +34,7 @@ from app.models.chat import (
 )
 from app.models.knowledge import Document, KnowledgeBase
 from app.models.platform import PromptTemplate
+from app.models.user import User
 from app.schemas import (
     BulkConversationActionRequest,
     BulkDeleteConvsRequest,
@@ -64,6 +65,7 @@ from app.services import (
     folder_service,
     memory_service,
     platform_service,
+    profile_service,
     prompt_service,
     retrieval_service,
     usage_quota_service,
@@ -81,6 +83,12 @@ def _sse(event: str, data: Any) -> str:
 
 def _serialize_conversation_summary(c: Conversation, message_count: int = 0) -> dict[str, Any]:
     return chat_service.serialize_conversation_summary(c, message_count)
+
+
+async def _load_user_preferences(db: AsyncSession, user_id: str) -> dict[str, Any]:
+    """Load persisted user preferences dict safely."""
+    row = (await db.execute(select(User.preferences).where(User.id == user_id))).scalar_one_or_none()
+    return row if isinstance(row, dict) else {}
 
 
 async def _apply_workspace_policies(
@@ -384,10 +392,17 @@ async def chat_stream(
         if f_obj:
             folder_default_agent_id = getattr(f_obj, "default_agent_id", None)
 
+    user_prefs = await _load_user_preferences(db, user_id)
+    pref_default_agent_id = (
+        str(user_prefs.get("default_agent_id") or "").strip() or None
+    )
+    pref_default_model = str(user_prefs.get("default_model") or "").strip() or None
+
     requested_agent_id = (
         body.agent_id
         or (existing_conv.agent_id if existing_conv else None)
         or folder_default_agent_id
+        or pref_default_agent_id
     )
     active_agent = await agent_service.resolve_agent_for_user(
         db, current_user, requested_agent_id, fallback_to_default=True
@@ -406,6 +421,12 @@ async def chat_stream(
         else {}
     )
     cfg, _effective_rc = chat_service.apply_runtime_overrides(cfg, conv_rc, body.runtime_overrides)
+    if pref_default_model and not _effective_rc.get("model"):
+        cfg["llm_model"] = pref_default_model
+    personalization_prompt = profile_service.build_personalization_prompt(user_prefs)
+    if personalization_prompt:
+        cfg["user_personalization_prompt"] = personalization_prompt
+    memory_auto_extract = bool(user_prefs.get("memory_auto_extract", True))
     api_key_service.ensure_api_key_model_allowed(current_user, str(cfg.get("llm_model") or ""))
 
     conv = await _ensure_conversation(
@@ -929,7 +950,7 @@ async def chat_stream(
                 "active_variant_index": active_variant_index,
             },
         )
-        if enable_memory and not is_interrupted and summary.get("answer"):
+        if enable_memory and memory_auto_extract and not is_interrupted and summary.get("answer"):
             await _enqueue_memory_task(user_id, conv.id, effective_message, summary["answer"])
         yield _sse("done", conv.id)
 
@@ -1178,10 +1199,16 @@ async def chat_simple(
         f_obj = await folder_service.get_folder(db, target_folder_id, user_id=user_id)
         if f_obj:
             folder_default_agent_id = getattr(f_obj, "default_agent_id", None)
+    user_prefs = await _load_user_preferences(db, user_id)
+    pref_default_agent_id = (
+        str(user_prefs.get("default_agent_id") or "").strip() or None
+    )
+    pref_default_model = str(user_prefs.get("default_model") or "").strip() or None
     requested_agent_id = (
         body.agent_id
         or (existing_conv.agent_id if existing_conv else None)
         or folder_default_agent_id
+        or pref_default_agent_id
     )
     active_agent = await agent_service.resolve_agent_for_user(
         db, current_user, requested_agent_id, fallback_to_default=True
@@ -1198,7 +1225,12 @@ async def chat_simple(
         if existing_conv and isinstance(getattr(existing_conv, "runtime_config", None), dict)
         else {}
     )
-    cfg, _ = chat_service.apply_runtime_overrides(cfg, conv_rc, body.runtime_overrides)
+    cfg, _effective_rc = chat_service.apply_runtime_overrides(cfg, conv_rc, body.runtime_overrides)
+    if pref_default_model and not _effective_rc.get("model"):
+        cfg["llm_model"] = pref_default_model
+    personalization_prompt = profile_service.build_personalization_prompt(user_prefs)
+    if personalization_prompt:
+        cfg["user_personalization_prompt"] = personalization_prompt
     api_key_service.ensure_api_key_model_allowed(current_user, str(cfg.get("llm_model") or ""))
     conv = await _ensure_conversation(
         db,
@@ -2356,4 +2388,13 @@ async def delete_my_memory(
 ):
     await chat_service.delete_user_memory(db, user_id=current_user["user_id"], fact_id=fact_id)
     return {"status": "deleted"}
+
+
+@router.delete("/memories")
+async def clear_my_memories(
+    current_user: dict[str, Any] = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    deleted_count = await chat_service.clear_user_memories(db, user_id=current_user["user_id"])
+    return {"status": "deleted", "deleted_count": deleted_count}
 

@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, useTemplateRef } from 'vue'
+import { useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 import {
+  ArrowUpRight,
   Camera,
   Check,
   Copy,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   Sparkles,
   User as UserIcon,
@@ -15,6 +18,9 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { avatarUrlInputValue, isExternalImageUrl, isUploadedAvatar } from '@/utils/avatar'
 import { checkPasswordRules, generateSecurePassword, validatePassword } from '@/utils/password'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -22,28 +28,37 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
-import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Separator } from '@/components/ui/separator'
-import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
 
 const auth = useAuthStore()
+const router = useRouter()
 
 const visible = ref(false)
+const activeTab = ref<'basic' | 'password'>('basic')
 const saving = ref(false)
 const uploading = ref(false)
 const errorMsg = ref('')
 
 const displayName = ref('')
+const email = ref('')
+const title = ref('')
 const phone = ref('')
-const password = ref('')
-const password2 = ref('')
-const showPassword = ref(false)
-const showPassword2 = ref(false)
+const bio = ref('')
 const avatarUrl = ref('')
 const avatarUrlInput = ref('')
+
+const currentPassword = ref('')
+const newPassword = ref('')
+const confirmPassword = ref('')
+const showCurrent = ref(false)
+const showNew = ref(false)
+const showConfirm = ref(false)
+const revokeOtherSessions = ref(true)
+
 const fileInput = useTemplateRef<HTMLInputElement>('fileInput')
 
 const user = computed(() => auth.user)
@@ -51,44 +66,58 @@ const user = computed(() => auth.user)
 const roleLabel = computed(() => {
   const u = user.value
   if (!u) return ''
-  if (u.is_super_admin || u.role === 'super_admin') return '系统管理员'
+  if (u.is_super_admin || u.role === 'super_admin') return '超级管理员'
   if (u.role === 'admin') return '管理员'
-  return '员工'
+  return '普通成员'
 })
 
-const joinedAt = computed(() => {
-  const c = user.value?.created_at
-  if (!c) return ''
-  const d = new Date(c)
-  return Number.isNaN(d.getTime()) ? String(c).slice(0, 10) : d.toLocaleDateString('zh-CN')
-})
-
-const pwRules = computed(() => checkPasswordRules(password.value))
+const pwRules = computed(() => checkPasswordRules(newPassword.value))
 const passwordMismatch = computed(() =>
-  Boolean(password.value && password2.value && password.value !== password2.value),
+  Boolean(
+    newPassword.value && confirmPassword.value && newPassword.value !== confirmPassword.value,
+  ),
 )
 const passwordMatched = computed(() =>
-  Boolean(password.value && password2.value && password.value === password2.value),
+  Boolean(
+    newPassword.value && confirmPassword.value && newPassword.value === confirmPassword.value,
+  ),
 )
 
-const isDirty = computed(() => {
-  if (!user.value) return false
+const isBasicDirty = computed(() => {
+  const u = user.value
+  if (!u) return false
   return (
-    displayName.value !== (user.value.display_name || '') ||
-    phone.value !== (user.value.phone || '') ||
-    Boolean(password.value)
+    displayName.value !== (u.display_name || '') ||
+    email.value !== (u.email || '') ||
+    title.value !== (u.title || '') ||
+    phone.value !== (u.phone || '') ||
+    bio.value !== (u.bio || '')
   )
 })
 
+const canSubmitPassword = computed(
+  () =>
+    Boolean(currentPassword.value && newPassword.value && confirmPassword.value) &&
+    !passwordMismatch.value &&
+    !saving.value,
+)
+
 function open() {
+  activeTab.value = 'basic'
   displayName.value = user.value?.display_name || ''
+  email.value = user.value?.email || ''
+  title.value = user.value?.title || ''
   phone.value = user.value?.phone || ''
+  bio.value = user.value?.bio || ''
   avatarUrl.value = user.value?.avatar_url || ''
   avatarUrlInput.value = avatarUrlInputValue(user.value?.avatar_url)
-  password.value = ''
-  password2.value = ''
-  showPassword.value = false
-  showPassword2.value = false
+  currentPassword.value = ''
+  newPassword.value = ''
+  confirmPassword.value = ''
+  showCurrent.value = false
+  showNew.value = false
+  showConfirm.value = false
+  revokeOtherSessions.value = true
   errorMsg.value = ''
   visible.value = true
 }
@@ -97,18 +126,47 @@ function close() {
   visible.value = false
 }
 
+function goFullProfile() {
+  visible.value = false
+  void router.push(activeTab.value === 'password' ? '/profile?tab=security' : '/profile')
+}
+
+function handleTabChange(val: string | number) {
+  const s = String(val)
+  if (s === 'basic' || s === 'password') {
+    activeTab.value = s
+    errorMsg.value = ''
+  }
+}
+
+function toggleShowCurrent() {
+  showCurrent.value = !showCurrent.value
+}
+
+function toggleShowNew() {
+  showNew.value = !showNew.value
+}
+
+function toggleShowConfirm() {
+  showConfirm.value = !showConfirm.value
+}
+
+function triggerFileInput() {
+  fileInput.value?.click()
+}
+
 function handleGeneratePassword() {
   const generated = generateSecurePassword(12)
-  password.value = generated
-  password2.value = generated
-  showPassword.value = true
-  showPassword2.value = true
+  newPassword.value = generated
+  confirmPassword.value = generated
+  showNew.value = true
+  showConfirm.value = true
 }
 
 async function copyPassword() {
-  if (!password.value) return
+  if (!newPassword.value) return
   try {
-    await navigator.clipboard.writeText(password.value)
+    await navigator.clipboard.writeText(newPassword.value)
     toast.success('已复制新密码')
   } catch {
     toast.error('复制失败，请手动复制')
@@ -162,7 +220,7 @@ async function removeAvatar() {
   errorMsg.value = ''
   saving.value = true
   try {
-    await auth.updateSelfProfile({ avatar_url: '' })
+    await auth.deleteAvatar()
     avatarUrl.value = ''
     avatarUrlInput.value = ''
     toast.success('头像已移除')
@@ -173,40 +231,61 @@ async function removeAvatar() {
   }
 }
 
-async function save() {
+async function saveBasic() {
   errorMsg.value = ''
-  if (!isDirty.value) return
-  if (password.value) {
-    const pwErr = validatePassword(password.value)
-    if (pwErr) {
-      errorMsg.value = pwErr
-      return
-    }
-    if (password.value !== password2.value) {
-      errorMsg.value = '两次密码输入不一致'
-      return
-    }
-  }
+  if (!isBasicDirty.value) return
   saving.value = true
   try {
-    const updates: { display_name?: string; phone?: string; password?: string } = {}
-    if (displayName.value !== (user.value?.display_name || '')) {
-      updates.display_name = displayName.value
-    }
-    if (phone.value !== (user.value?.phone || '')) {
-      updates.phone = phone.value
-    }
-    if (password.value) {
-      updates.password = password.value
-    }
-    await auth.updateSelfProfile(updates)
-    password.value = ''
-    password2.value = ''
-    showPassword.value = false
-    showPassword2.value = false
+    await auth.updateSelfProfile({
+      display_name: displayName.value.trim(),
+      email: email.value.trim(),
+      title: title.value.trim(),
+      phone: phone.value.trim(),
+      bio: bio.value.trim(),
+    })
     toast.success('个人资料已更新')
   } catch (err) {
     errorMsg.value = err instanceof Error ? err.message : '保存失败'
+  } finally {
+    saving.value = false
+  }
+}
+
+async function savePassword() {
+  errorMsg.value = ''
+  if (!currentPassword.value) {
+    errorMsg.value = '请输入当前密码'
+    return
+  }
+  const pwErr = validatePassword(newPassword.value)
+  if (pwErr) {
+    errorMsg.value = pwErr
+    return
+  }
+  if (newPassword.value !== confirmPassword.value) {
+    errorMsg.value = '两次密码输入不一致'
+    return
+  }
+  saving.value = true
+  try {
+    const res = await auth.changePassword({
+      current_password: currentPassword.value,
+      new_password: newPassword.value,
+      revoke_other_sessions: revokeOtherSessions.value,
+    })
+    currentPassword.value = ''
+    newPassword.value = ''
+    confirmPassword.value = ''
+    showCurrent.value = false
+    showNew.value = false
+    showConfirm.value = false
+    toast.success(
+      res.revoked_other_sessions > 0
+        ? `密码已更新，并已注销 ${res.revoked_other_sessions} 个其他会话`
+        : '密码已更新',
+    )
+  } catch (err) {
+    errorMsg.value = err instanceof Error ? err.message : '修改密码失败'
   } finally {
     saving.value = false
   }
@@ -217,169 +296,246 @@ defineExpose({ open, close })
 
 <template>
   <Dialog v-model:open="visible">
-    <DialogContent class="max-w-md max-h-[88vh] overflow-y-auto">
+    <DialogContent class="max-h-[88vh] max-w-md overflow-y-auto rounded-2xl">
       <DialogHeader>
-        <div class="flex items-center gap-2.5">
-          <div
-            class="flex size-8 items-center justify-center rounded-lg bg-primary/10 text-primary"
+        <div class="flex items-start justify-between gap-3 pr-5">
+          <div class="flex items-center gap-2.5">
+            <div
+              class="flex size-8 items-center justify-center rounded-lg bg-surface-pill text-foreground"
+            >
+              <UserIcon class="size-4" />
+            </div>
+            <div>
+              <DialogTitle class="text-base font-semibold">个人资料</DialogTitle>
+              <DialogDescription class="text-xs">
+                <span class="font-mono">@{{ user?.username }}</span> · {{ roleLabel }}
+              </DialogDescription>
+            </div>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            class="rounded-full text-[11px] text-muted-foreground hover:text-foreground"
+            @click="goFullProfile"
           >
-            <UserIcon class="size-4" />
-          </div>
-          <div>
-            <DialogTitle>个人资料</DialogTitle>
-            <DialogDescription class="text-xs">
-              {{ user?.username }} · {{ roleLabel }}
-            </DialogDescription>
-          </div>
+            前往个人中心
+            <ArrowUpRight class="size-3.5" />
+          </Button>
         </div>
       </DialogHeader>
 
-      <div class="space-y-4 py-1">
-        <!-- Avatar upload -->
-        <div class="flex flex-col items-center gap-2">
-          <button
-            type="button"
-            class="group relative rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            aria-label="上传新头像"
-            @click="fileInput?.click()"
+      <Tabs :model-value="activeTab" class="w-full" @update:model-value="handleTabChange">
+        <TabsList class="grid w-full grid-cols-2 rounded-full bg-surface-subtle p-0.5">
+          <TabsTrigger value="basic" class="rounded-full text-xs">
+            <UserIcon class="mr-1.5 size-3.5" />
+            基本资料
+          </TabsTrigger>
+          <TabsTrigger value="password" class="rounded-full text-xs">
+            <KeyRound class="mr-1.5 size-3.5" />
+            修改密码
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="basic" class="mt-4 space-y-4">
+          <div
+            class="flex items-center gap-3.5 rounded-xl border border-border bg-surface-subtle p-3"
           >
-            <Avatar
-              class="size-20 ring-2 ring-border transition-shadow group-hover:ring-primary/50"
+            <button
+              type="button"
+              class="group relative shrink-0 rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label="上传新头像"
+              @click="triggerFileInput"
             >
-              <AvatarImage
-                v-if="avatarUrl"
-                :src="avatarUrl"
-                :alt="user?.display_name || user?.username"
-              />
-              <AvatarFallback class="bg-primary/10 text-2xl font-bold text-primary">
-                {{ (user?.display_name || user?.username || '?')[0] }}
-              </AvatarFallback>
-            </Avatar>
-            <div
-              class="absolute inset-0 flex items-center justify-center rounded-full bg-black/45 text-white opacity-0 transition-opacity duration-200 group-hover:opacity-100"
-            >
-              <Loader2 v-if="uploading" class="size-5 animate-spin" />
-              <Camera v-else class="size-5" />
+              <Avatar class="size-14 border border-border">
+                <AvatarImage
+                  v-if="avatarUrl"
+                  :src="avatarUrl"
+                  :alt="user?.display_name || user?.username"
+                />
+                <AvatarFallback class="bg-surface-pill text-lg font-semibold">
+                  {{ (user?.display_name || user?.username || '?')[0] }}
+                </AvatarFallback>
+              </Avatar>
+              <span
+                class="absolute inset-0 flex items-center justify-center rounded-full bg-black/45 text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+              >
+                <Loader2 v-if="uploading" class="size-4 animate-spin" />
+                <Camera v-else class="size-4" />
+              </span>
+            </button>
+            <input
+              ref="fileInput"
+              type="file"
+              accept="image/png,image/jpeg,image/gif,image/webp"
+              class="hidden"
+              @change="handleFileChange"
+            />
+            <div class="min-w-0 flex-1 space-y-1.5">
+              <div class="flex gap-1.5">
+                <Input
+                  v-model="avatarUrlInput"
+                  placeholder="https://example.com/avatar.png"
+                  class="h-8 flex-1 text-xs"
+                  @keydown.enter="applyExternalUrl"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  class="h-8 rounded-full px-3 text-xs"
+                  :disabled="saving || !avatarUrlInput.trim()"
+                  @click="applyExternalUrl"
+                >
+                  应用
+                </Button>
+              </div>
+              <div class="flex items-center justify-between text-[10.5px] text-muted-foreground">
+                <span>
+                  {{ isUploadedAvatar(avatarUrl) ? '当前为本地上传头像' : '点击头像可上传新图' }}
+                </span>
+                <button
+                  v-if="avatarUrl"
+                  type="button"
+                  class="text-destructive hover:underline"
+                  :disabled="saving"
+                  @click="removeAvatar"
+                >
+                  移除头像
+                </button>
+              </div>
             </div>
-          </button>
-          <input
-            ref="fileInput"
-            type="file"
-            accept="image/*"
-            class="hidden"
-            @change="handleFileChange"
-          />
-          <p class="text-[11px] text-muted-foreground">
-            点击头像上传新头像（支持 PNG / JPG / WebP）
-          </p>
-        </div>
+          </div>
 
-        <!-- External URL -->
-        <div class="flex items-center gap-2">
-          <Separator class="flex-1" />
-          <span class="shrink-0 text-[10px] text-muted-foreground">或使用在线图片链接</span>
-          <Separator class="flex-1" />
-        </div>
-        <div class="flex gap-2">
-          <Input
-            v-model="avatarUrlInput"
-            placeholder="https://example.com/avatar.png"
-            class="flex-1"
-            @keydown.enter="applyExternalUrl"
-          />
-          <Button size="sm" :disabled="saving || !avatarUrlInput.trim()" @click="applyExternalUrl">
-            应用
-          </Button>
-        </div>
-        <p v-if="isUploadedAvatar(avatarUrl)" class="text-[11px] text-muted-foreground">
-          当前为本地上传头像，输入链接可切换为在线头像。
-        </p>
-        <Button
-          v-if="avatarUrl"
-          variant="outline"
-          size="sm"
-          class="w-full border-destructive/40 text-destructive hover:bg-destructive/5 hover:text-destructive"
-          :disabled="saving"
-          @click="removeAvatar"
-        >
-          移除头像
-        </Button>
-
-        <Separator />
-
-        <!-- Read-only info -->
-        <div class="grid grid-cols-2 gap-3">
-          <div class="space-y-1.5">
-            <Label class="text-xs text-muted-foreground">用户名</Label>
-            <Input :model-value="user?.username || ''" disabled />
-          </div>
-          <div class="space-y-1.5">
-            <Label class="text-xs text-muted-foreground">角色</Label>
-            <Input :model-value="roleLabel" disabled />
-          </div>
-          <div v-if="user?.employee_id" class="space-y-1.5">
-            <Label class="text-xs text-muted-foreground">工号</Label>
-            <Input :model-value="user.employee_id" disabled class="font-mono" />
-          </div>
-          <div class="space-y-1.5">
-            <Label class="text-xs text-muted-foreground">注册时间</Label>
-            <Input :model-value="joinedAt" disabled />
-          </div>
-        </div>
-
-        <!-- Editable fields -->
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div class="space-y-1.5">
-            <Label class="text-xs">显示名称</Label>
-            <Input v-model="displayName" placeholder="输入显示名称" />
-          </div>
-          <div class="space-y-1.5">
-            <Label class="text-xs">电话</Label>
-            <Input v-model="phone" placeholder="选填" />
-          </div>
-        </div>
-
-        <!-- New password -->
-        <div class="space-y-1.5">
-          <Label class="text-xs">新密码（留空不修改）</Label>
-          <div class="flex gap-1.5">
-            <div class="relative flex-1">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div class="space-y-1.5">
+              <Label class="text-xs">显示名称</Label>
               <Input
-                v-model="password"
-                :type="showPassword ? 'text' : 'password'"
-                placeholder="留空则不修改"
-                autocomplete="new-password"
-                class="pr-9"
+                v-model="displayName"
+                maxlength="100"
+                placeholder="输入显示名称"
+                class="text-xs"
+              />
+            </div>
+            <div class="space-y-1.5">
+              <Label class="text-xs">职位 / 头衔</Label>
+              <Input v-model="title" maxlength="100" placeholder="选填" class="text-xs" />
+            </div>
+            <div class="space-y-1.5">
+              <Label class="text-xs">企业邮箱</Label>
+              <Input
+                v-model="email"
+                type="email"
+                maxlength="160"
+                placeholder="name@company.com"
+                class="text-xs"
+              />
+            </div>
+            <div class="space-y-1.5">
+              <Label class="text-xs">电话</Label>
+              <Input v-model="phone" maxlength="30" placeholder="选填" class="text-xs" />
+            </div>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <Label class="text-xs">个人简介</Label>
+              <span class="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                {{ bio.length }} / 500
+              </span>
+            </div>
+            <Textarea
+              v-model="bio"
+              maxlength="500"
+              rows="2"
+              placeholder="简要介绍职责方向..."
+              class="resize-none text-xs"
+            />
+          </div>
+
+          <p
+            v-if="errorMsg"
+            class="rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            {{ errorMsg }}
+          </p>
+
+          <Button
+            type="button"
+            class="w-full rounded-full text-xs"
+            :disabled="saving || !isBasicDirty"
+            @click="saveBasic"
+          >
+            <Loader2 v-if="saving" class="size-3.5 animate-spin" />
+            {{ saving ? '保存中...' : '保存资料' }}
+          </Button>
+        </TabsContent>
+
+        <TabsContent value="password" class="mt-4 space-y-3.5">
+          <div class="space-y-1.5">
+            <Label class="text-xs">当前密码</Label>
+            <div class="relative">
+              <Input
+                v-model="currentPassword"
+                :type="showCurrent ? 'text' : 'password'"
+                placeholder="输入当前登录密码"
+                autocomplete="current-password"
+                class="pr-9 text-xs"
               />
               <button
                 type="button"
-                class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                :aria-label="showPassword ? '隐藏密码' : '显示密码'"
-                @click="showPassword = !showPassword"
+                class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                :aria-label="showCurrent ? '隐藏当前密码' : '显示当前密码'"
+                @click="toggleShowCurrent"
               >
-                <Transition name="icon-swap" mode="out-in">
-                  <EyeOff v-if="showPassword" key="hide" class="size-4" />
-                  <Eye v-else key="show" class="size-4" />
-                </Transition>
+                <EyeOff v-if="showCurrent" class="size-4" />
+                <Eye v-else class="size-4" />
               </button>
             </div>
-            <Button
-              v-if="password"
-              type="button"
-              variant="outline"
-              size="icon"
-              title="复制密码"
-              @click="copyPassword"
-            >
-              <Copy class="size-4" />
-            </Button>
-            <Button type="button" variant="outline" size="sm" @click="handleGeneratePassword">
-              <Sparkles class="size-3.5" />
-              生成
-            </Button>
           </div>
-          <Transition name="slide-down">
-            <div v-if="password" class="flex flex-wrap gap-1.5 pt-0.5">
+
+          <div class="space-y-1.5">
+            <Label class="text-xs">新密码</Label>
+            <div class="flex gap-1.5">
+              <div class="relative flex-1">
+                <Input
+                  v-model="newPassword"
+                  :type="showNew ? 'text' : 'password'"
+                  placeholder="输入新密码"
+                  autocomplete="new-password"
+                  class="pr-9 text-xs"
+                />
+                <button
+                  type="button"
+                  class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                  :aria-label="showNew ? '隐藏新密码' : '显示新密码'"
+                  @click="toggleShowNew"
+                >
+                  <EyeOff v-if="showNew" class="size-4" />
+                  <Eye v-else class="size-4" />
+                </button>
+              </div>
+              <Button
+                v-if="newPassword"
+                type="button"
+                variant="outline"
+                size="icon"
+                title="复制密码"
+                @click="copyPassword"
+              >
+                <Copy class="size-4" />
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                class="rounded-full text-xs"
+                @click="handleGeneratePassword"
+              >
+                <Sparkles class="size-3.5" />
+                生成
+              </Button>
+            </div>
+            <div v-if="newPassword" class="flex flex-wrap gap-1 pt-0.5">
               <Badge
                 v-for="rule in [
                   { ok: pwRules.lower, label: '小写' },
@@ -390,69 +546,73 @@ defineExpose({ open, close })
                 ]"
                 :key="rule.label"
                 :variant="rule.ok ? 'default' : 'secondary'"
-                class="px-1.5 py-0 text-[10px] transition-colors duration-200"
+                class="rounded-full px-1.5 py-0 text-[10px]"
               >
-                <Check v-if="rule.ok" class="size-2.5" />
+                <Check v-if="rule.ok" class="mr-0.5 size-2.5" />
                 {{ rule.label }}
               </Badge>
             </div>
-          </Transition>
-        </div>
-
-        <div class="space-y-1.5">
-          <Label class="text-xs">确认新密码</Label>
-          <div class="relative">
-            <Input
-              v-model="password2"
-              :type="showPassword2 ? 'text' : 'password'"
-              :placeholder="password ? '再次输入新密码' : '留空则不修改'"
-              autocomplete="new-password"
-              class="pr-9"
-            />
-            <button
-              type="button"
-              class="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground transition-colors duration-150 hover:text-foreground"
-              :aria-label="showPassword2 ? '隐藏确认密码' : '显示确认密码'"
-              @click="showPassword2 = !showPassword2"
-            >
-              <Transition name="icon-swap" mode="out-in">
-                <EyeOff v-if="showPassword2" key="hide" class="size-4" />
-                <Eye v-else key="show" class="size-4" />
-              </Transition>
-            </button>
           </div>
-          <Transition name="slide-down" mode="out-in">
-            <p
-              v-if="passwordMismatch"
-              key="mismatch"
-              class="flex items-center gap-1 text-[11px] text-destructive"
-            >
+
+          <div class="space-y-1.5">
+            <Label class="text-xs">确认新密码</Label>
+            <div class="relative">
+              <Input
+                v-model="confirmPassword"
+                :type="showConfirm ? 'text' : 'password'"
+                placeholder="再次输入新密码"
+                autocomplete="new-password"
+                class="pr-9 text-xs"
+              />
+              <button
+                type="button"
+                class="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                :aria-label="showConfirm ? '隐藏确认密码' : '显示确认密码'"
+                @click="toggleShowConfirm"
+              >
+                <EyeOff v-if="showConfirm" class="size-4" />
+                <Eye v-else class="size-4" />
+              </button>
+            </div>
+            <p v-if="passwordMismatch" class="flex items-center gap-1 text-[11px] text-destructive">
               <X class="size-3" /> 两次密码输入不一致
             </p>
             <p
               v-else-if="passwordMatched"
-              key="matched"
-              class="flex items-center gap-1 text-[11px] text-green-600 dark:text-green-400"
+              class="flex items-center gap-1 text-[11px] text-emerald-600 dark:text-emerald-400"
             >
               <Check class="size-3" /> 两次密码一致
             </p>
-          </Transition>
-        </div>
+          </div>
 
-        <Transition name="slide-down">
+          <div
+            class="flex items-center justify-between gap-3 rounded-xl bg-surface-subtle px-3 py-2.5"
+          >
+            <div>
+              <p class="text-xs font-medium">注销其他设备会话</p>
+              <p class="text-[10.5px] text-muted-foreground">改密后仅保留当前设备登录</p>
+            </div>
+            <Switch v-model="revokeOtherSessions" />
+          </div>
+
           <p
             v-if="errorMsg"
-            class="rounded-lg bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            class="rounded-xl bg-destructive/10 px-3 py-2 text-xs text-destructive"
           >
             {{ errorMsg }}
           </p>
-        </Transition>
 
-        <Button class="w-full" :disabled="saving || !isDirty || passwordMismatch" @click="save">
-          <Loader2 v-if="saving" class="size-4 animate-spin" />
-          {{ saving ? '保存中...' : '保存资料' }}
-        </Button>
-      </div>
+          <Button
+            type="button"
+            class="w-full rounded-full text-xs"
+            :disabled="!canSubmitPassword"
+            @click="savePassword"
+          >
+            <Loader2 v-if="saving" class="size-3.5 animate-spin" />
+            {{ saving ? '更新中...' : '更新密码' }}
+          </Button>
+        </TabsContent>
+      </Tabs>
     </DialogContent>
   </Dialog>
 </template>

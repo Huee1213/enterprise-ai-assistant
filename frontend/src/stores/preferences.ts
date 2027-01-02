@@ -2,7 +2,13 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { fetchPreferences, updatePreferencesApi } from '@/api/auth'
 import { useThemeStore } from '@/stores/theme'
-import type { SendShortcut, ThemeMode, UserPreferences } from '@/types'
+import type {
+  AiReplyLanguage,
+  AiReplyStyle,
+  SendShortcut,
+  ThemeMode,
+  UserPreferences,
+} from '@/types'
 
 const STORAGE_KEY = 'user_preferences'
 
@@ -29,6 +35,12 @@ export const usePreferencesStore = defineStore('preferences', () => {
   const defaultChatMode = ref<'agent' | 'rag'>('agent')
   const sendShortcut = ref<SendShortcut>('enter')
   const autoCreateCanvas = ref(true)
+  const aiReplyStyle = ref<AiReplyStyle>('balanced')
+  const aiReplyLanguage = ref<AiReplyLanguage>('auto')
+  const aiCustomInstructions = ref('')
+  const memoryAutoExtract = ref(true)
+  const defaultAgentId = ref<string | null>(null)
+  const defaultModel = ref<string | null>(null)
   const loaded = ref(false)
   const saving = ref(false)
 
@@ -54,6 +66,33 @@ export const usePreferencesStore = defineStore('preferences', () => {
     }
     if (typeof prefs.auto_create_canvas === 'boolean') {
       autoCreateCanvas.value = prefs.auto_create_canvas
+    }
+    if (
+      prefs.ai_reply_style === 'balanced' ||
+      prefs.ai_reply_style === 'concise' ||
+      prefs.ai_reply_style === 'detailed' ||
+      prefs.ai_reply_style === 'structured'
+    ) {
+      aiReplyStyle.value = prefs.ai_reply_style
+    }
+    if (
+      prefs.ai_reply_language === 'auto' ||
+      prefs.ai_reply_language === 'zh-CN' ||
+      prefs.ai_reply_language === 'en'
+    ) {
+      aiReplyLanguage.value = prefs.ai_reply_language
+    }
+    if (typeof prefs.ai_custom_instructions === 'string') {
+      aiCustomInstructions.value = prefs.ai_custom_instructions
+    }
+    if (typeof prefs.memory_auto_extract === 'boolean') {
+      memoryAutoExtract.value = prefs.memory_auto_extract
+    }
+    if ('default_agent_id' in prefs) {
+      defaultAgentId.value = prefs.default_agent_id ? String(prefs.default_agent_id) : null
+    }
+    if ('default_model' in prefs) {
+      defaultModel.value = prefs.default_model ? String(prefs.default_model) : null
     }
   }
 
@@ -86,6 +125,12 @@ export const usePreferencesStore = defineStore('preferences', () => {
       default_chat_mode: defaultChatMode.value,
       send_shortcut: sendShortcut.value,
       auto_create_canvas: autoCreateCanvas.value,
+      ai_reply_style: aiReplyStyle.value,
+      ai_reply_language: aiReplyLanguage.value,
+      ai_custom_instructions: aiCustomInstructions.value,
+      memory_auto_extract: memoryAutoExtract.value,
+      default_agent_id: defaultAgentId.value,
+      default_model: defaultModel.value,
       ...patch,
     }
     applyPrefs(patch, true)
@@ -103,6 +148,12 @@ export const usePreferencesStore = defineStore('preferences', () => {
   }
 
   function reset() {
+    aiReplyStyle.value = 'balanced'
+    aiReplyLanguage.value = 'auto'
+    aiCustomInstructions.value = ''
+    memoryAutoExtract.value = true
+    defaultAgentId.value = null
+    defaultModel.value = null
     loaded.value = false
   }
 
@@ -110,6 +161,12 @@ export const usePreferencesStore = defineStore('preferences', () => {
     defaultChatMode,
     sendShortcut,
     autoCreateCanvas,
+    aiReplyStyle,
+    aiReplyLanguage,
+    aiCustomInstructions,
+    memoryAutoExtract,
+    defaultAgentId,
+    defaultModel,
     loaded,
     saving,
     hydrateLocal,

@@ -41,10 +41,14 @@ class UserPublic(BaseModel):
     employee_id: str | None = None
     avatar_url: str = ""
     phone: str = ""
+    email: str = ""
+    title: str = ""
+    bio: str = ""
     department: str = "默认部门"
     tokens_30d: int = 0
     monthly_token_quota: int | None = None
     quota_enforce: bool = False
+    password_updated_at: str | None = None
     last_login_at: str | None = None
     is_active: bool = True
     is_online: bool = False
@@ -75,6 +79,9 @@ class RegisterUserRequest(BaseModel):
     display_name: str = ""
     employee_id: str | None = None
     phone: str = ""
+    email: str = ""
+    title: str = ""
+    bio: str = ""
     department: str = "默认部门"
     role: str = "employee"
     permissions: list[str] = Field(default_factory=list)
@@ -84,10 +91,20 @@ class RegisterUserRequest(BaseModel):
 
 class UpdateProfileRequest(BaseModel):
     display_name: str | None = None
-    password: str | None = None
+    email: str | None = None
+    title: str | None = None
+    bio: str | None = None
     avatar_url: str | None = None
     phone: str | None = None
-    department: str | None = None
+    current_password: str | None = None
+    password: str | None = None
+    revoke_other_sessions: bool = False
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=1)
+    revoke_other_sessions: bool = True
 
 
 class UpdateUserRequest(BaseModel):
@@ -96,6 +113,9 @@ class UpdateUserRequest(BaseModel):
     employee_id: str | None = None
     avatar_url: str | None = None
     phone: str | None = None
+    email: str | None = None
+    title: str | None = None
+    bio: str | None = None
     department: str | None = None
     role: str | None = None
     is_active: bool | None = None

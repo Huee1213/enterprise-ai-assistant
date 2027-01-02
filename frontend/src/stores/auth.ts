@@ -137,24 +137,55 @@ export const useAuthStore = defineStore('auth', () => {
 
   async function updateSelfProfile(updates: {
     display_name?: string
-    password?: string
-    avatar_url?: string
+    email?: string
+    title?: string
+    bio?: string
     phone?: string
+    avatar_url?: string
+    current_password?: string
+    password?: string
+    revoke_other_sessions?: boolean
   }) {
     const { data } = await apiClient.put<UserInfo>('/auth/profile', updates)
     user.value = data
     return data
   }
 
+  async function changePassword(payload: {
+    current_password: string
+    new_password: string
+    revoke_other_sessions?: boolean
+  }) {
+    const { changePasswordApi } = await import('@/api/profile')
+    const res = await changePasswordApi(payload)
+    if (user.value) {
+      user.value = { ...user.value, password_updated_at: res.password_updated_at }
+    }
+    return res
+  }
+
   async function uploadAvatar(file: File) {
     const form = new FormData()
     form.append('file', file)
-    const { data } = await apiClient.post<{ url: string; status: string }>('/auth/avatar', form, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    })
-    if (data.url && user.value) {
+    const { data } = await apiClient.post<{ url: string; user?: UserInfo; status?: string }>(
+      '/auth/avatar',
+      form,
+      {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      },
+    )
+    if (data.user) {
+      user.value = data.user
+    } else if (data.url && user.value) {
       user.value = { ...user.value, avatar_url: data.url }
     }
+    return data
+  }
+
+  async function deleteAvatar() {
+    const { deleteAvatarApi } = await import('@/api/profile')
+    const data = await deleteAvatarApi()
+    user.value = data
     return data
   }
 
@@ -210,6 +241,8 @@ export const useAuthStore = defineStore('auth', () => {
     init,
     clearAuth,
     updateSelfProfile,
+    changePassword,
     uploadAvatar,
+    deleteAvatar,
   }
 })

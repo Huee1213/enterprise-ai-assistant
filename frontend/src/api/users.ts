@@ -25,6 +25,9 @@ export async function createEmployee(payload: {
   employee_id?: string
   department?: string
   phone?: string
+  email?: string
+  title?: string
+  bio?: string
   role?: 'employee' | 'admin'
   monthly_token_quota?: number | null
   quota_enforce?: boolean
@@ -43,6 +46,9 @@ export async function createAdmin(payload: {
   employee_id?: string
   department?: string
   phone?: string
+  email?: string
+  title?: string
+  bio?: string
   permissions: string[]
   monthly_token_quota?: number | null
   quota_enforce?: boolean
@@ -60,6 +66,9 @@ export async function updateUser(
     role?: string
     avatar_url?: string
     phone?: string
+    email?: string
+    title?: string
+    bio?: string
     password?: string
     is_active?: boolean
     monthly_token_quota?: number | null

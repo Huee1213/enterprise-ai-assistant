@@ -26,9 +26,10 @@ const ROUTE_LOADERS: Record<string, () => Promise<unknown>> = {
   '/users': () => import('@/views/AdminUsers.vue'),
   '/evaluations': () => import('@/views/EvaluationsView.vue'),
   '/settings': () => import('@/views/SettingsView.vue'),
+  '/profile': () => import('@/views/ProfileView.vue'),
 }
 
-const CHART_HEAVY_ROUTES = new Set(['/usage', '/evaluations'])
+const CHART_HEAVY_ROUTES = new Set(['/usage', '/evaluations', '/profile'])
 const prefetchedPaths = new Set<string>()
 
 export function prefetchRoute(path: string): void {
@@ -179,6 +180,11 @@ const router = createRouter({
           path: 'settings',
           name: 'settings',
           component: ROUTE_LOADERS['/settings']!,
+        },
+        {
+          path: 'profile',
+          name: 'profile',
+          component: ROUTE_LOADERS['/profile']!,
         },
         {
           path: 'admin',

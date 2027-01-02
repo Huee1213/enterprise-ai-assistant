@@ -36,6 +36,12 @@ vi.mock('@/queries/workspaces', () => ({
       active_workspace_id: 'ws-default',
       items: [{ id: 'ws-default', name: '默认企业空间' }],
       quota: null,
+      personal_quota: {
+        used_tokens_30d: 120_000,
+        monthly_token_quota: 500_000,
+        quota_enforce: false,
+        percent: 24,
+      },
     })),
   }),
   useInvalidateWorkspaces: () => vi.fn().mockResolvedValue(undefined),
@@ -108,7 +114,6 @@ describe('WorkspaceLayout collapsed sidebar alignment', () => {
             },
             CommandPalette: { template: '<div />' },
             ApiDocsDrawer: { template: '<div />' },
-            ProfileEditor: { template: '<div />' },
           },
         },
       },
@@ -150,6 +155,39 @@ describe('WorkspaceLayout collapsed sidebar alignment', () => {
       expect(btn.exists(), `missing button ${label}`).toBe(true)
       expect(btn.classes(), `${label} should use size-8`).toContain('size-8')
     }
+
+    wrapper.unmount()
+  })
+
+  it('shows personal quota and profile center links in topbar user menu', async () => {
+    const wrapper = mount(
+      {
+        components: { TooltipProvider, WorkspaceLayout },
+        template: '<TooltipProvider><WorkspaceLayout /></TooltipProvider>',
+      },
+      {
+        global: {
+          stubs: {
+            RouterView: { template: '<div />' },
+            SidebarFoldersSection: { template: '<div />' },
+            SidebarStatusCard: { template: '<div />' },
+            CommandPalette: { template: '<div />' },
+            ApiDocsDrawer: { template: '<div />' },
+          },
+        },
+      },
+    )
+    await flushPromises()
+
+    const userBtn = wrapper.find('button[aria-label="用户菜单"]')
+    expect(userBtn.exists()).toBe(true)
+    await userBtn.trigger('click')
+    await flushPromises()
+
+    expect(document.body.textContent).toContain('近 30 天用量')
+    expect(document.body.textContent).toContain('个人中心')
+    expect(document.body.textContent).toContain('账号与安全')
+    expect(document.body.textContent).toContain('AI 偏好与记忆')
 
     wrapper.unmount()
   })
